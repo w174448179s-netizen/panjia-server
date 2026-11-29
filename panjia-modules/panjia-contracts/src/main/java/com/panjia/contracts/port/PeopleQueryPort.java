@@ -168,6 +168,14 @@ public interface PeopleQueryPort {
     Map<Long, String> findStoreDepts();
 
     /**
+     * 查全部有在职/兼职员工挂靠的部门 ID → 部门名（单层）。
+     * <p>薪酬配置页按「哪个部门下有人就出哪一行」枚举配置项，覆盖组级、门店及总监所在根部门。
+     *
+     * @return 有人挂靠的部门 deptId → 部门名
+     */
+    Map<Long, String> findStaffedDepts();
+
+    /**
      * 批量取多个部门及其所有下级部门 ID（含自身，递归到叶子）。
      * <p>算薪时总监提成按管辖门店分别跳点：总监 deptId 下所有子孙门店的新签/社保
      * 各自独立计薪，汇总提成金额。

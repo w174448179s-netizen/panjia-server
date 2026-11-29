@@ -641,6 +641,30 @@ public class EmployeeServiceImpl implements EmployeeService {
     }
 
     @Override
+    public Map<Long, String> findStaffedDepts() {
+        // 「哪个部门下有人」按算薪口径取：员工当前部门 + 归属部门（DEPT）事实中出现过的部门（含历史生效区间，
+        // 如总监 2026-11 前的归属部门"天街地产"），保证配置页覆盖到算薪实际会用到的所有部门
+        Set<Long> deptIds = new HashSet<>();
+        List<Employee> emps = employeeMapper.selectList(new LambdaQueryWrapper<Employee>()
+            .select(Employee::getDeptId)
+            .in(Employee::getStatus, EmployeeStatus.ACTIVE, EmployeeStatus.PARTTIME)
+            .isNotNull(Employee::getDeptId));
+        emps.forEach(e -> deptIds.add(e.getDeptId()));
+        List<SalaryFact> deptFacts = salaryFactMapper.selectList(new LambdaQueryWrapper<SalaryFact>()
+            .select(SalaryFact::getValue)
+            .eq(SalaryFact::getFactType, FactType.DEPT)
+            .isNotNull(SalaryFact::getValue));
+        for (SalaryFact fact : deptFacts) {
+            try {
+                deptIds.add(Long.valueOf(fact.getValue().trim()));
+            } catch (NumberFormatException ignored) {
+                // 非部门 ID 的历史脏数据直接跳过
+            }
+        }
+        return deptPort.findDeptNames(deptIds);
+    }
+
+    @Override
     public Map<Long, List<Long>> findDeptAndChildren(Collection<Long> deptIds) {
         if (deptIds == null || deptIds.isEmpty()) {
             return Map.of();

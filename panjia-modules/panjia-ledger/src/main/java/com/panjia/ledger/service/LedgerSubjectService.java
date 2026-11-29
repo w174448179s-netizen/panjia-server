@@ -32,6 +32,8 @@ public class LedgerSubjectService {
     public static final String DATA_SOURCE_SOCIAL = "PAYROLL_SOCIAL";
     public static final String DATA_SOURCE_COMMERCIAL = "PAYROLL_COMMERCIAL_INSURANCE";
     public static final String DATA_SOURCE_DORMITORY = "PAYROLL_DORMITORY";
+    /** 宿舍收入：其他部门宿舍支出汇总到总监所属部门（天街地产） */
+    public static final String DATA_SOURCE_DORMITORY_INCOME = "PAYROLL_DORMITORY_INCOME";
     public static final int MAX_LEVEL = 4;
 
     private final LedgerSubjectMapper subjectMapper;
@@ -178,7 +180,8 @@ public class LedgerSubjectService {
             && !DATA_SOURCE_PAYROLL.equals(dataSource)
             && !DATA_SOURCE_SOCIAL.equals(dataSource)
             && !DATA_SOURCE_COMMERCIAL.equals(dataSource)
-            && !DATA_SOURCE_DORMITORY.equals(dataSource)) {
+            && !DATA_SOURCE_DORMITORY.equals(dataSource)
+            && !DATA_SOURCE_DORMITORY_INCOME.equals(dataSource)) {
             throw new ServiceException("不支持的数据来源：" + dataSource);
         }
         return dataSource;

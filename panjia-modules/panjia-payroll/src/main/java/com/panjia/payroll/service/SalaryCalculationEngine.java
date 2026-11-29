@@ -51,9 +51,9 @@ public class SalaryCalculationEngine {
         public Map<Long, List<CommissionItemDTO>> newsignByEmp;
         /** deptId -> 门店新签计薪业绩合计（已折算） */
         public Map<Long, BigDecimal> deptNewSignTotal;
-        /** deptId -> 门店社保业绩扣款（门店社保扣减标准 × 计缴参保人数，店长/总监计薪基数扣减项） */
+        /** deptId -> 门店社保业绩扣款（门店社保基数 × 计缴参保人数，店长/总监计薪基数扣减项） */
         public Map<Long, BigDecimal> deptEmployerSocialTotal;
-        /** deptId -> 门店社保扣减标准（每人每月固定额，DEPT 政策 socialStandard） */
+        /** deptId -> 门店社保基数（每人每月，DEPT 政策 baseSocial，用于社保业绩扣款展示） */
         public Map<Long, BigDecimal> deptSocialStandard;
         /** deptId -> 门店计缴参保人数（非兼职+参保+个人社保比例>30%） */
         public Map<Long, Integer> deptInsuredCount;
@@ -393,7 +393,7 @@ public class SalaryCalculationEngine {
 
                 // 团队提成 = (组新签合计 - 店长本人新签 - 组社保业绩扣款 - 新签与结佣差额) × teamRate
                 // 口径：团队业绩 = 店长所在组别新签合计，排除店长本人的新签（2026-10-12 改，不再归一到门店）
-                // 社保业绩扣款 = 组社保扣减标准 × 组计缴参保人数（非兼职+参保+个人比例>30%）
+                // 社保业绩扣款 = 组社保基数 × 组计缴参保人数（非兼职+参保+个人比例>30%）
                 // 新签与结佣差额 = 组当月配置值（pj_payroll_dept_monthly_config）
                 BigDecimal teamRate = bd(rank.path("teamRate").asText("0.10"));
                 Long groupDeptId = emp.getDeptId();
@@ -446,7 +446,7 @@ public class SalaryCalculationEngine {
                     d.setGuaranteeCalcProcess(writeGuaranteeJson(gp));
                 }
 
-                // 落地：店长 sheet 展示字段（组新签/社保标准/参保人数/社保业绩扣款/差额/团队提成比例/保底）
+                // 落地：店长 sheet 展示字段（组新签/社保基数/参保人数/社保业绩扣款/差额/团队提成比例/保底）
                 BigDecimal deptStandard = input.deptSocialStandard == null
                     ? BigDecimal.ZERO : input.deptSocialStandard.getOrDefault(groupDeptId, BigDecimal.ZERO);
                 int insuredCount = input.deptInsuredCount == null

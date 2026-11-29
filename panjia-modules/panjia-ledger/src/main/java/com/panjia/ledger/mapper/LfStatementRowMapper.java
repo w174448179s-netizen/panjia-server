@@ -76,6 +76,7 @@ public interface LfStatementRowMapper extends BaseMapperPlus<LfStatementRow, LfS
             FROM pj_received_detail d
             JOIN pj_received_contract c ON c.id = d.contract_id
             WHERE d.detail_status = 'ACTIVE'
+              AND c.source_type = 'KE_RECEIVED'
               AND (c.contract_no = #{contractNo} OR c.order_no = #{contractNo})
               AND d.source_key NOT LIKE '%|MANUAL-RADJ-%'
               AND d.source_key NOT LIKE '%|MANUAL-RFND-%'
@@ -97,6 +98,7 @@ public interface LfStatementRowMapper extends BaseMapperPlus<LfStatementRow, LfS
             FROM pj_received_detail d
             JOIN pj_received_contract c ON c.id = d.contract_id
             WHERE d.detail_status = 'ACTIVE'
+              AND c.source_type = 'KE_RECEIVED'
               AND (c.contract_no = #{contractNo} OR c.order_no = #{contractNo})
               AND d.source_key NOT LIKE '%|MANUAL-RADJ-%'
               AND d.source_key NOT LIKE '%|MANUAL-RFND-%'

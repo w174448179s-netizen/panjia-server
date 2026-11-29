@@ -103,13 +103,17 @@ public class RuleController {
         return R.ok();
     }
 
-    /** 业务组列表（门店的子部门），门店社保标准/月度配置页枚举用；配置与算薪取数统一按组级 deptId。 */
+    /** 薪酬配置页部门枚举：有在职/兼职员工挂靠的部门（含业务组、门店、总监所在根部门），
+     *  保证「哪个部门下有人就有对应配置行」；同时保留全部业务组，便于为新组预配置。
+     *  配置与算薪取数统一按员工所属 deptId。 */
     @SaCheckPermission(value = {"payroll:rule:list", "payroll:batch:list"}, mode = SaMode.OR)
     @GetMapping("/stores")
     public R<List<StoreDeptVo>> storeList() {
         Map<Long, String> stores = peopleQueryPort.findStoreDepts();
-        return R.ok(stores.entrySet().stream()
-            .map(e -> new StoreDeptVo(e.getKey(), e.getValue()))
+        Map<Long, String> depts = new java.util.LinkedHashMap<>(peopleQueryPort.findStaffedDepts());
+        stores.forEach(depts::putIfAbsent);
+        return R.ok(depts.entrySet().stream()
+            .map(e -> new StoreDeptVo(e.getKey(), e.getValue(), stores.containsKey(e.getKey())))
             .toList());
     }
 

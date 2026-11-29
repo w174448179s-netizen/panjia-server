@@ -458,7 +458,7 @@ public class PayrollBatchService {
 
         // ====== 组级聚合：新签 + 社保业绩扣款（标准×计缴人数）+ 新签与结佣差额 ======
         // 口径：店长/总监均按所在组别计算团队提成，不再向上归一到门店（2026-10-12 改）
-        // 社保业绩扣款 = DEPT 政策 socialStandard（每人每月固定额）× 计缴参保人数
+        // 社保业绩扣款 = DEPT 政策 baseSocial（门店社保基数，每人每月）× 计缴参保人数
         //   计缴人数口径：非兼职 + 参保 + 个人社保比例>30%，按组别合计
         // 新签与结佣差额 = 组级当月配置（pj_payroll_dept_monthly_config），未配置=0
         Map<Long, BigDecimal> deptDiffConfig = deptMonthlyConfigService.loadDiffForPeriod(period);
@@ -492,12 +492,12 @@ public class PayrollBatchService {
         Map<Long, BigDecimal> deptSocialRaw = new HashMap<>();
         for (Map.Entry<Long, Integer> entry : headcountAll.entrySet()) {
             deptSocialRaw.put(entry.getKey(),
-                input.snapshot.deptSocialStandard(entry.getKey()).multiply(BigDecimal.valueOf(entry.getValue())));
+                input.snapshot.baseSocial(entry.getKey()).multiply(BigDecimal.valueOf(entry.getValue())));
         }
         for (Map.Entry<Long, Integer> entry : headcountByDept.entrySet()) {
             Long deptId = entry.getKey();
             int count = entry.getValue();
-            BigDecimal standard = input.snapshot.deptSocialStandard(deptId);
+            BigDecimal standard = input.snapshot.baseSocial(deptId);
             deptInsuredCountMap.put(deptId, count);
             deptStandardMap.put(deptId, standard);
             deptSocial.put(deptId, standard.multiply(BigDecimal.valueOf(count)));

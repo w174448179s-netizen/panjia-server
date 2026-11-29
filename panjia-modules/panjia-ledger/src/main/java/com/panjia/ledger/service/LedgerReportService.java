@@ -34,13 +34,14 @@ import java.util.stream.Collectors;
  * <p>
  * 口径：
  * <ul>
- *   <li>部门列 = 全部末级部门；录在非末级部门的数据单列“未分配”。</li>
+ *   <li>部门列 = 全部末级部门 + 总监所属部门（天街地产）；录在非末级部门的数据单列“未分配”。</li>
  *   <li>手工录入：生效期间与归属月相交即整笔计入（不按天折算），支出以负数展示。</li>
- *   <li>佣金收入：实收明细 ACTIVE + 实收申请 APPROVED，按明细部门（缺失时回退员工部门）汇总。</li>
- *   <li>工资：普通员工取应发大于 0 的 gross 合计；总监工资按管辖店组分摊（底薪÷店组数+该组提成），支出负数展示。</li>
- *   <li>社保：薪酬配置 DEPT 政策 socialStandard × 该部门已配置缴社保的在职/兼职人数，另加总监社保按管辖店组分摊，支出负数展示。</li>
- *   <li>商业保险：DEPT 政策 commercialStandard × 当月 COMMERCIAL=true 的在职/兼职人数，支出负数展示。</li>
+ *   <li>佣金收入：实收明细 ACTIVE + 实收申请 APPROVED，按明细部门（缺失时回退员工部门）汇总；总监个人实收业务归天街地产。</li>
+ *   <li>工资：普通员工取应发大于 0 的 gross 合计；总监底薪按管辖店组数平摊、店组提成归各组，个人业绩提成（commission_income）作为个人支出归天街地产，支出负数展示。</li>
+ *   <li>社保：薪酬配置 DEPT 政策 baseSocial（门店社保基数）× 该部门已配置缴社保的在职/兼职人数，另加管理层社保按管辖店组分摊，支出负数展示。</li>
+ *   <li>商业保险：DEPT 政策 commercialStandard × 当月 COMMERCIAL=true 的在职/兼职人数；总监商业保险归天街地产，支出负数展示。</li>
  *   <li>宿舍费：当月 DORMITORY=true 员工的宿舍费合计（个人自定义金额优先，其次门店 dormStandard，再回退全局 dormitoryFee），支出负数展示。</li>
+ *   <li>宿舍收入：其他部门的宿舍支出汇总为天街地产的收入。</li>
  *   <li>父级科目只做分组不展示汇总值；底部输出合计营收/合计费用/营业利润。</li>
  * </ul>
  */
@@ -50,6 +51,8 @@ public class LedgerReportService {
 
     private static final String UNALLOCATED_NAME = "未分配（非末级部门）";
     private static final Long UNALLOCATED_ID = -1L;
+    /** 总监所属部门名称（报表单独成列，总监个人业绩/提成/商业保险归集到此） */
+    private static final String DIRECTOR_DEPT_NAME = "天街地产";
 
     private final LedgerEntryMapper entryMapper;
     private final LedgerSubjectMapper subjectMapper;
@@ -67,6 +70,11 @@ public class LedgerReportService {
         List<DeptRowDTO> depts = entryMapper.selectActiveDepts();
         Map<Long, DeptRowDTO> deptMap = depts.stream()
             .collect(Collectors.toMap(DeptRowDTO::getDeptId, d -> d, (a, b) -> a));
+        Long directorDeptId = depts.stream()
+            .filter(d -> d.getDeptName() != null && d.getDeptName().contains(DIRECTOR_DEPT_NAME))
+            .map(DeptRowDTO::getDeptId)
+            .findFirst()
+            .orElse(null);
 
         // 科目+部门金额（已按展示方向转换符号：支出为负）
         Map<Long, Map<Long, BigDecimal>> amounts = new HashMap<>();
@@ -78,11 +86,11 @@ public class LedgerReportService {
         }
         for (LedgerSubject subject : subjects) {
             if (LedgerSubjectService.DATA_SOURCE_RECEIVED.equals(subject.getDataSource())) {
-                for (DeptAmountDTO row : entryMapper.sumReceivedByDept(period, periodStart)) {
+                for (DeptAmountDTO row : entryMapper.sumReceivedByDept(period, periodStart, directorDeptId)) {
                     addAmount(amounts, subject, row.getDeptId(), row.getAmount());
                 }
             } else if (LedgerSubjectService.DATA_SOURCE_PAYROLL.equals(subject.getDataSource())) {
-                for (DeptAmountDTO row : entryMapper.sumPayrollGrossByDept(period, periodStart)) {
+                for (DeptAmountDTO row : entryMapper.sumPayrollGrossByDept(period, periodStart, directorDeptId)) {
                     addAmount(amounts, subject, row.getDeptId(), row.getAmount());
                 }
             } else if (LedgerSubjectService.DATA_SOURCE_SOCIAL.equals(subject.getDataSource())) {
@@ -90,22 +98,29 @@ public class LedgerReportService {
                     addAmount(amounts, subject, row.getDeptId(), row.getAmount());
                 }
             } else if (LedgerSubjectService.DATA_SOURCE_COMMERCIAL.equals(subject.getDataSource())) {
-                for (DeptAmountDTO row : entryMapper.sumCommercialByDept(periodStart)) {
+                for (DeptAmountDTO row : entryMapper.sumCommercialByDept(periodStart, directorDeptId)) {
                     addAmount(amounts, subject, row.getDeptId(), row.getAmount());
                 }
             } else if (LedgerSubjectService.DATA_SOURCE_DORMITORY.equals(subject.getDataSource())) {
                 for (DeptAmountDTO row : entryMapper.sumDormitoryByDept(periodStart)) {
                     addAmount(amounts, subject, row.getDeptId(), row.getAmount());
                 }
+            } else if (LedgerSubjectService.DATA_SOURCE_DORMITORY_INCOME.equals(subject.getDataSource())) {
+                addDormitoryIncome(amounts, subject, entryMapper.sumDormitoryByDept(periodStart), directorDeptId);
             }
         }
 
-        // 部门列 = 末级部门
+        // 部门列 = 末级部门 + 总监所属部门（天街地产，即使是父级也单独成列）
         List<DeptRowDTO> leafDepts = collectLeafDepts(depts);
         List<LedgerReportColumnVO> columns = leafDepts.stream()
             .map(d -> new LedgerReportColumnVO(d.getDeptId(), d.getDeptName()))
             .collect(Collectors.toList());
-        Set<Long> leafIds = leafDepts.stream().map(DeptRowDTO::getDeptId).collect(Collectors.toSet());
+        if (directorDeptId != null && columns.stream().noneMatch(c -> directorDeptId.equals(c.getDeptId()))) {
+            DeptRowDTO directorDept = deptMap.get(directorDeptId);
+            columns.add(new LedgerReportColumnVO(directorDeptId,
+                directorDept == null ? DIRECTOR_DEPT_NAME : directorDept.getDeptName()));
+        }
+        Set<Long> columnIds = columns.stream().map(LedgerReportColumnVO::getDeptId).collect(Collectors.toSet());
 
         Map<Long, Integer> deptIndex = new HashMap<>();
         for (int i = 0; i < columns.size(); i++) {
@@ -115,7 +130,7 @@ public class LedgerReportService {
         boolean hasUnallocated = amounts.values().stream()
             .flatMap(m -> m.entrySet().stream())
             .anyMatch(e -> e.getValue() != null && e.getValue().signum() != 0
-                && (e.getKey() == null || !leafIds.contains(e.getKey())));
+                && (e.getKey() == null || !columnIds.contains(e.getKey())));
         int unallocatedIndex = -1;
         if (hasUnallocated) {
             unallocatedIndex = columns.size();
@@ -183,6 +198,25 @@ public class LedgerReportService {
             ? amount.negate() : amount;
         amounts.computeIfAbsent(subject.getId(), k -> new HashMap<>())
             .merge(deptId, signed, BigDecimal::add);
+    }
+
+    /**
+     * 宿舍收入：其他部门的宿舍支出汇总到总监所属部门（天街地产）。
+     * <p>员工宿舍费用按部门列示为支出，天街地产侧对应确认为同额收入。</p>
+     */
+    private void addDormitoryIncome(Map<Long, Map<Long, BigDecimal>> amounts, LedgerSubject subject,
+                                    List<DeptAmountDTO> dormByDept, Long directorDeptId) {
+        if (directorDeptId == null) {
+            return;
+        }
+        BigDecimal total = BigDecimal.ZERO;
+        for (DeptAmountDTO row : dormByDept) {
+            if (row.getDeptId() == null || row.getDeptId().equals(directorDeptId) || row.getAmount() == null) {
+                continue;
+            }
+            total = total.add(row.getAmount());
+        }
+        addAmount(amounts, subject, directorDeptId, total);
     }
 
     private int resolveIndex(Long deptId, Map<Long, Integer> deptIndex, int unallocatedIndex) {
