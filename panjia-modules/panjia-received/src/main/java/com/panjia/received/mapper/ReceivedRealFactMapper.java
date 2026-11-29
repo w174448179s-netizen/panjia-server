@@ -219,12 +219,11 @@ public interface ReceivedRealFactMapper {
             WHERE rd.detail_status = 'ACTIVE'
             <if test="period != null and period != ''">AND rd.period = #{period}</if>
               AND COALESCE(rc.order_no, rc.contract_no) IS NOT NULL
-            <if test="deptId != null">
-              AND (COALESCE(rd.dept_id, rc.dept_id, e.dept_id) = #{deptId}
-                   OR EXISTS (SELECT 1 FROM sys_dept sd
-                              WHERE sd.dept_id = COALESCE(rd.dept_id, rc.dept_id, e.dept_id)
-                                AND sd.ancestors LIKE CONCAT('%', #{deptId}, '%')))
+            <if test="deptIds != null and deptIds.size() > 0">
+              AND COALESCE(rd.dept_id, rc.dept_id, e.dept_id) IN
+              <foreach collection="deptIds" item="scopeDeptId" open="(" separator="," close=")">#{scopeDeptId}</foreach>
             </if>
+            <if test="deptIds != null and deptIds.size() == 0">AND 1 = 0</if>
             <if test="keyword != null and keyword != ''">
               AND (rc.contract_no LIKE CONCAT('%', #{keyword}::text, '%')
                    OR rc.order_no LIKE CONCAT('%', #{keyword}::text, '%')
@@ -370,7 +369,7 @@ public interface ReceivedRealFactMapper {
         </script>
         """)
     List<PerformanceContractSummaryDTO> selectContractSummaries(@Param("period") String period,
-                                                                @Param("deptId") Long deptId,
+                                                                @Param("deptIds") Collection<Long> deptIds,
                                                                 @Param("employeeId") Long employeeId,
                                                                 @Param("keyword") String keyword);
 
@@ -411,12 +410,11 @@ public interface ReceivedRealFactMapper {
               <if test="employeeId != null">
                 AND COALESCE(rd.employee_id, e.employee_id) = #{employeeId}
               </if>
-              <if test="deptId != null">
-                AND (COALESCE(rd.dept_id, rc.dept_id, e.dept_id) = #{deptId}
-                     OR EXISTS (SELECT 1 FROM sys_dept sd
-                                WHERE sd.dept_id = COALESCE(rd.dept_id, rc.dept_id, e.dept_id)
-                                  AND sd.ancestors LIKE CONCAT('%', #{deptId}, '%')))
+              <if test="deptIds != null and deptIds.size() > 0">
+                AND COALESCE(rd.dept_id, rc.dept_id, e.dept_id) IN
+                <foreach collection="deptIds" item="scopeDeptId" open="(" separator="," close=")">#{scopeDeptId}</foreach>
               </if>
+              <if test="deptIds != null and deptIds.size() == 0">AND 1 = 0</if>
         ),
         sk AS (
             SELECT DISTINCT biz_key, source_key, period, (amount &lt; 0) AS is_neg
@@ -459,7 +457,7 @@ public interface ReceivedRealFactMapper {
             @Param("bizKeys") Collection<String> bizKeys,
             @Param("bizKeys2") Collection<String> bizKeys2,
             @Param("employeeId") Long employeeId,
-            @Param("deptId") Long deptId);
+            @Param("deptIds") Collection<Long> deptIds);
 
     /**
      * 跨合同去重员工数：员工键口径与 {@link #selectContractSummaries} 一致
@@ -570,7 +568,7 @@ public interface ReceivedRealFactMapper {
                OR ra.property_address LIKE CONCAT('%', #{keyword}::text, '%'))
         </if>
         <if test="bizType != null and bizType != ''">AND ra.biz_type = #{bizType}</if>
-        <if test="deptId != null">
+        <if test="deptIds != null and deptIds.size() > 0">
           AND EXISTS (
               SELECT 1 FROM pj_received_detail dd
               JOIN pj_received_contract rc ON rc.id = dd.contract_id
@@ -578,11 +576,11 @@ public interface ReceivedRealFactMapper {
                      ON (e.employee_id = dd.employee_id
                          OR (dd.employee_id IS NULL AND e.employee_code = dd.employee_external_code))
               WHERE dd.received_apply_id = ra.id AND dd.detail_status = 'ACTIVE'
-                AND (COALESCE(dd.dept_id, rc.dept_id, e.dept_id) = #{deptId}
-                     OR EXISTS (SELECT 1 FROM sys_dept sd
-                                WHERE sd.dept_id = COALESCE(dd.dept_id, rc.dept_id, e.dept_id)
-                                  AND sd.ancestors LIKE CONCAT('%', #{deptId}, '%'))))
+                AND COALESCE(dd.dept_id, rc.dept_id, e.dept_id) IN
+                <foreach collection="deptIds" item="scopeDeptId" open="(" separator="," close=")">#{scopeDeptId}</foreach>
+          )
         </if>
+        <if test="deptIds != null and deptIds.size() == 0">AND 1 = 0</if>
         <if test="employeeId != null">
           AND EXISTS (
               SELECT 1 FROM pj_received_detail dd
@@ -610,7 +608,7 @@ public interface ReceivedRealFactMapper {
         ORDER BY ra.business_date DESC, ra.id DESC
         </script>
         """)
-    List<PerformanceContractSummaryDTO> selectApprovedApplies(@Param("deptId") Long deptId,
+    List<PerformanceContractSummaryDTO> selectApprovedApplies(@Param("deptIds") Collection<Long> deptIds,
                                                               @Param("employeeId") Long employeeId,
                                                               @Param("keyword") String keyword,
                                                               @Param("bizType") String bizType,

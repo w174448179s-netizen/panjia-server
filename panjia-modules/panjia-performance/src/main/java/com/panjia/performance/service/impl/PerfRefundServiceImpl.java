@@ -84,10 +84,9 @@ public class PerfRefundServiceImpl implements IPerfRefundService {
 
     @Override
     public PageResult<PerfRefund> list(PerfRefundBo query, PageQuery pageQuery) {
-        if (query != null) {
-            query.setDeptId(DeptScopeUtils.enforceSelfDeptScope(
-                query.getDeptId(), deptService::selectDeptAndChildById, "退单"));
-        }
+        // 数据权限：按角色数据权限；未选门店=范围内全部门店合并，选了门店=该门店及下级
+        List<Long> deptIds = query == null ? null : DeptScopeUtils.resolveQueryDeptIds(
+            query.getDeptId(), deptService::selectDeptAndChildById, "退单");
         LambdaQueryWrapper<PerfRefund> wrapper = new LambdaQueryWrapper<>();
         if (query != null) {
             wrapper.eq(StringUtils.isNotBlank(query.getRefundPeriod()),
@@ -96,11 +95,12 @@ public class PerfRefundServiceImpl implements IPerfRefundService {
                 PerfRefund::getStatus, AdjustStatus.fromCode(query.getStatus()));
             wrapper.eq(query.getEmployeeId() != null, PerfRefund::getEmployeeId, query.getEmployeeId());
             wrapper.eq(StringUtils.isNotBlank(query.getBizType()), PerfRefund::getBizType, query.getBizType());
-            if (query.getDeptId() != null) {
-                Long deptId = query.getDeptId();
-                // 注意：apply 不会自动加括号，内部 OR 必须显式包裹，否则 OR 会把关键字等后续 AND 条件顶掉
-                wrapper.apply("(dept_id = {0} OR dept_id IN (SELECT sd.dept_id FROM sys_dept sd"
-                    + " WHERE sd.ancestors LIKE CONCAT('%', {0}, '%')))", deptId);
+            if (deptIds != null) {
+                if (deptIds.isEmpty()) {
+                    wrapper.eq(PerfRefund::getId, -1L);
+                } else {
+                    wrapper.in(PerfRefund::getDeptId, deptIds);
+                }
             }
             if (StringUtils.isNotBlank(query.getKeyword())) {
                 String kw = query.getKeyword().trim();

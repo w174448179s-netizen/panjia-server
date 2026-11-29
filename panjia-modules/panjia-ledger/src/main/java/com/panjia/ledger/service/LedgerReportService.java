@@ -1,6 +1,7 @@
 package com.panjia.ledger.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.panjia.common.datascope.PanjiaDataScopeResult;
 import com.panjia.ledger.domain.LedgerSubject;
 import com.panjia.ledger.dto.DeptAmountDTO;
 import com.panjia.ledger.dto.DeptRowDTO;
@@ -58,7 +59,7 @@ public class LedgerReportService {
     private final LedgerSubjectMapper subjectMapper;
 
     @Transactional(readOnly = true)
-    public LedgerReportVO report(String period) {
+    public LedgerReportVO report(String period, PanjiaDataScopeResult scope) {
         YearMonth ym = LedgerEntryService.parsePeriod(period);
         LocalDate periodStart = ym.atDay(1);
         LocalDate periodEnd = ym.atEndOfMonth();
@@ -68,6 +69,13 @@ public class LedgerReportService {
             .collect(Collectors.toMap(LedgerSubject::getId, s -> s, (a, b) -> a));
 
         List<DeptRowDTO> depts = entryMapper.selectActiveDepts();
+        // 数据权限：仅展示权限范围内的部门列与金额（全部权限时不裁剪；仅本人时集合为空，报表为空）
+        Set<Long> allowedDeptIds = (scope == null || scope.isUnrestricted()) ? null : scope.getDeptIds();
+        if (allowedDeptIds != null) {
+            depts = depts.stream()
+                .filter(d -> allowedDeptIds.contains(d.getDeptId()))
+                .collect(Collectors.toList());
+        }
         Map<Long, DeptRowDTO> deptMap = depts.stream()
             .collect(Collectors.toMap(DeptRowDTO::getDeptId, d -> d, (a, b) -> a));
         Long directorDeptId = depts.stream()
@@ -107,6 +115,12 @@ public class LedgerReportService {
                 }
             } else if (LedgerSubjectService.DATA_SOURCE_DORMITORY_INCOME.equals(subject.getDataSource())) {
                 addDormitoryIncome(amounts, subject, entryMapper.sumDormitoryByDept(periodStart), directorDeptId);
+            }
+        }
+        // 数据权限：剔除权限范围外部门的金额（null/非末级部门归入的"未分配"受限用户亦不展示）
+        if (allowedDeptIds != null) {
+            for (Map<Long, BigDecimal> perSubject : amounts.values()) {
+                perSubject.keySet().removeIf(k -> k == null || !allowedDeptIds.contains(k));
             }
         }
 

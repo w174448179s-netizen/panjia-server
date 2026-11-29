@@ -6,8 +6,6 @@ import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
-import org.dromara.common.mybatis.annotation.DataColumn;
-import org.dromara.common.mybatis.annotation.DataPermission;
 import org.dromara.common.mybatis.core.mapper.BaseMapperPlus;
 import com.panjia.people.domain.Employee;
 
@@ -16,29 +14,23 @@ import java.util.List;
 /**
  * 员工主数据 Mapper。
  * <p>
- * 数据权限：仅用户可见的「列表」查询走带 {@link DataPermission} 的方法，按角色 dataScope
- * （本部门/本部门及以下/全部）自动注入 dept_id 过滤。算薪快照、虚拟人、按工号/姓名反查等
- * 内部系统查询仍走原生 selectPage/selectList，不做隔离，保证系统内部能取到全量数据。
+ * 数据权限：列表/导出的部门过滤统一在 Service 层按角色 {@code sys_role.data_scope} 解析后显式拼装
+ * （见 EmployeeServiceImpl#buildListWrapper），支持自定义多门店、本部门、本部门及以下、仅本人等
+ * 全部内置范围。算薪快照、虚拟人、按工号/姓名反查等内部系统查询不做隔离，保证内部能取到全量数据。
  */
 @Mapper
 public interface EmployeeMapper extends BaseMapperPlus<Employee, Employee> {
 
     /**
-     * 员工分页列表（带数据权限）：角色配置 dataScope=3 时仅本部门，=4 时本部门及下级，=1 时全部。
+     * 员工分页列表：部门数据权限由 Service 层按角色 data_scope 显式过滤。
      */
-    @DataPermission({
-        @DataColumn(key = "deptName", value = "dept_id")
-    })
     default Page<Employee> selectPageWithDataScope(Page<Employee> page, Wrapper<Employee> queryWrapper) {
         return this.selectPage(page, queryWrapper);
     }
 
     /**
-     * 员工列表导出（带数据权限）：与分页列表同一套部门过滤口径。
+     * 员工列表导出：与分页列表同一套部门过滤口径。
      */
-    @DataPermission({
-        @DataColumn(key = "deptName", value = "dept_id")
-    })
     default List<Employee> selectListWithDataScope(Wrapper<Employee> queryWrapper) {
         return this.selectList(queryWrapper);
     }

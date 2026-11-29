@@ -104,11 +104,11 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
         </if>
           <if test="period != null and period != ''">AND f.period = #{period}</if>
           AND f.fact_type = #{factType}
-          <if test="deptId != null">
-            AND (f.dept_id = #{deptId}
-                 OR EXISTS (SELECT 1 FROM sys_dept sd WHERE sd.dept_id = f.dept_id
-                            AND sd.ancestors LIKE CONCAT('%', #{deptId}, '%')))
+          <if test="deptIds != null and deptIds.size() > 0">
+            AND f.dept_id IN
+            <foreach collection="deptIds" item="scopeDeptId" open="(" separator="," close=")">#{scopeDeptId}</foreach>
           </if>
+          <if test="deptIds != null and deptIds.size() == 0">AND 1 = 0</if>
           <if test="bizType != null and bizType != ''">
             AND f.biz_type = #{bizType}
           </if>
@@ -131,7 +131,7 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
         """)
     java.util.List<java.util.Map<String, Object>> selectManageSummaryWithGroups(@Param("period") String period,
                                                       @Param("factType") String factType,
-                                                      @Param("deptId") Long deptId,
+                                                      @Param("deptIds") Collection<Long> deptIds,
                                                       @Param("employeeId") Long employeeId,
                                                       @Param("bizType") String bizType,
                                                       @Param("keyword") String keyword,
@@ -258,11 +258,11 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
         <if test="refundFilter == 'NORMAL'">
           AND (f.reversal_type IS NULL OR f.reversal_type != 'REDINK_REFUND')
         </if>
-          <if test="deptId != null">
-            AND (f.dept_id = #{deptId}
-                 OR EXISTS (SELECT 1 FROM sys_dept sd WHERE sd.dept_id = f.dept_id
-                            AND sd.ancestors LIKE CONCAT('%', #{deptId}, '%')))
+          <if test="deptIds != null and deptIds.size() > 0">
+            AND f.dept_id IN
+            <foreach collection="deptIds" item="scopeDeptId" open="(" separator="," close=")">#{scopeDeptId}</foreach>
           </if>
+          <if test="deptIds != null and deptIds.size() == 0">AND 1 = 0</if>
           <if test="bizType != null and bizType != ''">
             AND f.biz_type = #{bizType}
           </if>
@@ -288,7 +288,7 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
         """)
     List<PerformanceManageContractVo> selectManagePageContracts(@Param("period") String period,
                                             @Param("factType") String factType,
-                                            @Param("deptId") Long deptId,
+                                            @Param("deptIds") Collection<Long> deptIds,
                                             @Param("employeeId") Long employeeId,
                                             @Param("bizType") String bizType,
                                             @Param("keyword") String keyword,
@@ -332,11 +332,11 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
           <if test="period != null and period != ''">AND f.period = #{period}</if>
           AND f.fact_type = #{factType}
           AND COALESCE(f.order_no, f.contract_no) IS NOT NULL
-          <if test="deptId != null">
-            AND (f.dept_id = #{deptId}
-                 OR EXISTS (SELECT 1 FROM sys_dept sd WHERE sd.dept_id = f.dept_id
-                            AND sd.ancestors LIKE CONCAT('%', #{deptId}, '%')))
+          <if test="deptIds != null and deptIds.size() > 0">
+            AND f.dept_id IN
+            <foreach collection="deptIds" item="scopeDeptId" open="(" separator="," close=")">#{scopeDeptId}</foreach>
           </if>
+          <if test="deptIds != null and deptIds.size() == 0">AND 1 = 0</if>
           <if test="bizType != null and bizType != ''">
             AND f.biz_type = #{bizType}
           </if>
@@ -358,7 +358,7 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
         """)
     long countManageContracts(@Param("period") String period,
                               @Param("factType") String factType,
-                              @Param("deptId") Long deptId,
+                              @Param("deptIds") Collection<Long> deptIds,
                               @Param("employeeId") Long employeeId,
                               @Param("bizType") String bizType,
                               @Param("keyword") String keyword,
@@ -1511,11 +1511,11 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
             <if test="period != null and period != ''">AND f.period = #{period}</if>
               AND f.fact_type = #{factType}
               AND COALESCE(f.order_no, f.contract_no) IS NOT NULL
-            <if test="deptId != null">
-              AND (f.dept_id = #{deptId}
-                   OR EXISTS (SELECT 1 FROM sys_dept sd WHERE sd.dept_id = f.dept_id
-                              AND sd.ancestors LIKE CONCAT('%', #{deptId}, '%')))
+            <if test="deptIds != null and deptIds.size() > 0">
+              AND f.dept_id IN
+              <foreach collection="deptIds" item="scopeDeptId" open="(" separator="," close=")">#{scopeDeptId}</foreach>
             </if>
+            <if test="deptIds != null and deptIds.size() == 0">AND 1 = 0</if>
             <if test="employeeId != null">
               AND f.employee_id = #{employeeId}
             </if>
@@ -1531,7 +1531,7 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
         """)
     List<PerformanceContractSummaryDTO> selectContractSummaries(@Param("period") String period,
                                                                  @Param("factType") String factType,
-                                                                 @Param("deptId") Long deptId,
+                                                                 @Param("deptIds") Collection<Long> deptIds,
                                                                  @Param("employeeId") Long employeeId,
                                                                  @Param("keyword") String keyword);
 
@@ -1799,11 +1799,11 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
             <if test="period != null and period != ''">
               AND period = #{period}
             </if>
-            <if test="deptId != null">
-              AND (dept_id = #{deptId}
-                   OR EXISTS (SELECT 1 FROM sys_dept sd WHERE sd.dept_id = dept_id
-                              AND sd.ancestors LIKE CONCAT('%', #{deptId}, '%')))
+            <if test="deptIds != null and deptIds.size() > 0">
+              AND dept_id IN
+              <foreach collection="deptIds" item="scopeDeptId" open="(" separator="," close=")">#{scopeDeptId}</foreach>
             </if>
+            <if test="deptIds != null and deptIds.size() == 0">AND 1 = 0</if>
             <if test="employeeId != null">
               AND employee_id = #{employeeId}
             </if>
@@ -1971,7 +1971,7 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
         """)
     List<PerformanceFactSearchVo> selectFactSearchByContract(
             @Param("period") String period,
-            @Param("deptId") Long deptId,
+            @Param("deptIds") Collection<Long> deptIds,
             @Param("bizType") String bizType,
             @Param("keyword") String keyword,
             @Param("employeeId") Long employeeId,
@@ -2023,11 +2023,11 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
           <if test="period != null and period != ''">
             AND period = #{period}
           </if>
-          <if test="deptId != null">
-            AND (dept_id = #{deptId}
-                 OR EXISTS (SELECT 1 FROM sys_dept sd WHERE sd.dept_id = dept_id
-                            AND sd.ancestors LIKE CONCAT('%', #{deptId}, '%')))
+          <if test="deptIds != null and deptIds.size() > 0">
+            AND dept_id IN
+            <foreach collection="deptIds" item="scopeDeptId" open="(" separator="," close=")">#{scopeDeptId}</foreach>
           </if>
+          <if test="deptIds != null and deptIds.size() == 0">AND 1 = 0</if>
           <if test="employeeId != null">
             AND employee_id = #{employeeId}
           </if>
@@ -2078,7 +2078,7 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
         """)
     long countFactSearchByContract(
             @Param("period") String period,
-            @Param("deptId") Long deptId,
+            @Param("deptIds") Collection<Long> deptIds,
             @Param("bizType") String bizType,
             @Param("keyword") String keyword,
             @Param("employeeId") Long employeeId,
@@ -2114,11 +2114,11 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
               <if test="period != null and period != ''">
                 AND f.period = #{period}
               </if>
-              <if test="deptId != null">
-                AND (f.dept_id = #{deptId}
-                     OR EXISTS (SELECT 1 FROM sys_dept sd WHERE sd.dept_id = f.dept_id
-                                AND sd.ancestors LIKE CONCAT('%', #{deptId}, '%')))
+              <if test="deptIds != null and deptIds.size() > 0">
+                AND f.dept_id IN
+                <foreach collection="deptIds" item="scopeDeptId" open="(" separator="," close=")">#{scopeDeptId}</foreach>
               </if>
+              <if test="deptIds != null and deptIds.size() == 0">AND 1 = 0</if>
               <if test="employeeId != null">
                 AND f.employee_id = #{employeeId}
               </if>
@@ -2161,12 +2161,11 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
               <if test="period != null and period != ''">
                 AND rd.period = #{period}
               </if>
-              <if test="deptId != null">
-                AND (COALESCE(rd.dept_id, rc.dept_id) = #{deptId}
-                     OR EXISTS (SELECT 1 FROM sys_dept sd
-                                WHERE sd.dept_id = COALESCE(rd.dept_id, rc.dept_id)
-                                  AND sd.ancestors LIKE CONCAT('%', #{deptId}, '%')))
+              <if test="deptIds != null and deptIds.size() > 0">
+                AND COALESCE(rd.dept_id, rc.dept_id) IN
+                <foreach collection="deptIds" item="scopeDeptId" open="(" separator="," close=")">#{scopeDeptId}</foreach>
               </if>
+              <if test="deptIds != null and deptIds.size() == 0">AND 1 = 0</if>
               <if test="employeeId != null">
                 AND e.employee_id = #{employeeId}
               </if>
@@ -2207,11 +2206,11 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
               <if test="period != null and period != ''">
                 AND ci.period = #{period}
               </if>
-              <if test="deptId != null">
-                AND (ci.dept_id = #{deptId}
-                     OR EXISTS (SELECT 1 FROM sys_dept sd WHERE sd.dept_id = ci.dept_id
-                                AND sd.ancestors LIKE CONCAT('%', #{deptId}, '%')))
+              <if test="deptIds != null and deptIds.size() > 0">
+                AND ci.dept_id IN
+                <foreach collection="deptIds" item="scopeDeptId" open="(" separator="," close=")">#{scopeDeptId}</foreach>
               </if>
+              <if test="deptIds != null and deptIds.size() == 0">AND 1 = 0</if>
               <if test="employeeId != null">
                 AND ci.employee_id = #{employeeId}
               </if>
@@ -2257,7 +2256,7 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
         """)
     List<Map<String, Object>> selectFactSearchSummary(
             @Param("period") String period,
-            @Param("deptId") Long deptId,
+            @Param("deptIds") Collection<Long> deptIds,
             @Param("bizType") String bizType,
             @Param("keyword") String keyword,
             @Param("employeeId") Long employeeId,
@@ -2297,11 +2296,11 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
           <if test="period != null and period != ''">
             AND period = #{period}
           </if>
-          <if test="deptId != null">
-            AND (dept_id = #{deptId}
-                 OR EXISTS (SELECT 1 FROM sys_dept sd WHERE sd.dept_id = dept_id
-                            AND sd.ancestors LIKE CONCAT('%', #{deptId}, '%')))
+          <if test="deptIds != null and deptIds.size() > 0">
+            AND dept_id IN
+            <foreach collection="deptIds" item="scopeDeptId" open="(" separator="," close=")">#{scopeDeptId}</foreach>
           </if>
+          <if test="deptIds != null and deptIds.size() == 0">AND 1 = 0</if>
           <if test="employeeId != null">
             AND employee_id = #{employeeId}
           </if>
@@ -2310,7 +2309,7 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
         """)
     List<String> selectSearchBizTypes(
             @Param("period") String period,
-            @Param("deptId") Long deptId,
+            @Param("deptIds") Collection<Long> deptIds,
             @Param("employeeId") Long employeeId);
 
     /**
@@ -2658,11 +2657,11 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
               <if test="quarter != null">
                 AND (CAST(SUBSTRING(f.period, 6, 2) AS INT) - 1) / 3 + 1 = #{quarter}
               </if>
-              <if test="deptId != null">
-                AND (f.dept_id = #{deptId}
-                     OR EXISTS (SELECT 1 FROM sys_dept sd WHERE sd.dept_id = f.dept_id
-                                AND sd.ancestors LIKE CONCAT('%', #{deptId}, '%')))
+              <if test="deptIds != null and deptIds.size() > 0">
+                AND f.dept_id IN
+                <foreach collection="deptIds" item="scopeDeptId" open="(" separator="," close=")">#{scopeDeptId}</foreach>
               </if>
+              <if test="deptIds != null and deptIds.size() == 0">AND 1 = 0</if>
               <if test="employeeId != null">
                 AND f.employee_id = #{employeeId}
               </if>
@@ -2690,7 +2689,7 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
             @Param("periodType") String periodType,
             @Param("year") String year,
             @Param("quarter") Integer quarter,
-            @Param("deptId") Long deptId,
+            @Param("deptIds") Collection<Long> deptIds,
             @Param("employeeId") Long employeeId,
             @Param("bizType") String bizType,
             @Param("offset") long offset,
@@ -2712,11 +2711,11 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
               <if test="quarter != null">
                 AND (CAST(SUBSTRING(f.period, 6, 2) AS INT) - 1) / 3 + 1 = #{quarter}
               </if>
-              <if test="deptId != null">
-                AND (f.dept_id = #{deptId}
-                     OR EXISTS (SELECT 1 FROM sys_dept sd WHERE sd.dept_id = f.dept_id
-                                AND sd.ancestors LIKE CONCAT('%', #{deptId}, '%')))
+              <if test="deptIds != null and deptIds.size() > 0">
+                AND f.dept_id IN
+                <foreach collection="deptIds" item="scopeDeptId" open="(" separator="," close=")">#{scopeDeptId}</foreach>
               </if>
+              <if test="deptIds != null and deptIds.size() == 0">AND 1 = 0</if>
               <if test="employeeId != null">
                 AND f.employee_id = #{employeeId}
               </if>
@@ -2737,7 +2736,7 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
             @Param("periodType") String periodType,
             @Param("year") String year,
             @Param("quarter") Integer quarter,
-            @Param("deptId") Long deptId,
+            @Param("deptIds") Collection<Long> deptIds,
             @Param("employeeId") Long employeeId,
             @Param("bizType") String bizType);
 
@@ -2798,11 +2797,11 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
               <if test="month != null">
                 AND CAST(SUBSTRING(f.period, 6, 2) AS INT) = #{month}
               </if>
-              <if test="deptId != null">
-                AND (f.dept_id = #{deptId}
-                     OR EXISTS (SELECT 1 FROM sys_dept sd WHERE sd.dept_id = f.dept_id
-                                AND sd.ancestors LIKE CONCAT('%', #{deptId}, '%')))
+              <if test="deptIds != null and deptIds.size() > 0">
+                AND f.dept_id IN
+                <foreach collection="deptIds" item="scopeDeptId" open="(" separator="," close=")">#{scopeDeptId}</foreach>
               </if>
+              <if test="deptIds != null and deptIds.size() == 0">AND 1 = 0</if>
               <if test="bizType != null and bizType != ''">
                 AND f.biz_type = #{bizType}
               </if>
@@ -2835,7 +2834,7 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
             @Param("year") String year,
             @Param("quarter") Integer quarter,
             @Param("month") Integer month,
-            @Param("deptId") Long deptId,
+            @Param("deptIds") Collection<Long> deptIds,
             @Param("bizType") String bizType,
             @Param("employeeId") Long employeeId,
             @Param("offset") long offset,
@@ -2869,11 +2868,11 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
           <if test="month != null">
             AND CAST(SUBSTRING(f.period, 6, 2) AS INT) = #{month}
           </if>
-          <if test="deptId != null">
-            AND (f.dept_id = #{deptId}
-                 OR EXISTS (SELECT 1 FROM sys_dept sd WHERE sd.dept_id = f.dept_id
-                            AND sd.ancestors LIKE CONCAT('%', #{deptId}, '%')))
+          <if test="deptIds != null and deptIds.size() > 0">
+            AND f.dept_id IN
+            <foreach collection="deptIds" item="scopeDeptId" open="(" separator="," close=")">#{scopeDeptId}</foreach>
           </if>
+          <if test="deptIds != null and deptIds.size() == 0">AND 1 = 0</if>
           <if test="bizType != null and bizType != ''">
             AND f.biz_type = #{bizType}
           </if>
@@ -2891,7 +2890,7 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
             @Param("year") String year,
             @Param("quarter") Integer quarter,
             @Param("month") Integer month,
-            @Param("deptId") Long deptId,
+            @Param("deptIds") Collection<Long> deptIds,
             @Param("bizType") String bizType,
             @Param("employeeId") Long employeeId);
 

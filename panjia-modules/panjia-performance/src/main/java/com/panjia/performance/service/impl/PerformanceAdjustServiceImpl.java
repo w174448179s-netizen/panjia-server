@@ -147,11 +147,10 @@ public class PerformanceAdjustServiceImpl implements IPerformanceAdjustService {
 
     @Override
     public PageResult<PerformanceAdjust> listAdjusts(PerformanceAdjustBo query, PageQuery pageQuery) {
-        // §3.6 数据权限：所有登录用户仅本部门（含下级）。未传 deptId 强制本部门，越权传他部门直接拒绝
-        if (query != null) {
-            query.setDeptId(DeptScopeUtils.enforceSelfDeptScope(query.getDeptId(), deptService::selectDeptAndChildById, "业绩调整"));
-        }
-        LambdaQueryWrapper<PerformanceAdjust> wrapper = buildQueryWrapper(query);
+        // §3.6 数据权限：按角色数据权限；未选门店=范围内全部门店合并，选了门店=该门店及下级
+        List<Long> deptIds = query == null ? null : DeptScopeUtils.resolveQueryDeptIds(
+            query.getDeptId(), deptService::selectDeptAndChildById, "业绩调整");
+        LambdaQueryWrapper<PerformanceAdjust> wrapper = buildQueryWrapper(query, deptIds);
         wrapper.orderByDesc(PerformanceAdjust::getCreateTime);
 
         Page<PerformanceAdjust> page = adjustMapper.selectPage(pageQuery.build(), wrapper);
@@ -1753,7 +1752,7 @@ public class PerformanceAdjustServiceImpl implements IPerformanceAdjustService {
     /**
      * 构建查询条件。
      */
-    private LambdaQueryWrapper<PerformanceAdjust> buildQueryWrapper(PerformanceAdjustBo query) {
+    private LambdaQueryWrapper<PerformanceAdjust> buildQueryWrapper(PerformanceAdjustBo query, List<Long> deptIds) {
         LambdaQueryWrapper<PerformanceAdjust> wrapper = new LambdaQueryWrapper<>();
         // 排除结佣调整镜像（adjust_no 以 CADJ 开头）：镜像是结佣域登记的内部快照，
         // 仅用于新签明细页还原「原值→调整后值」，不属于新签侧审批单，不应出现在新签调整列表
@@ -1767,13 +1766,13 @@ public class PerformanceAdjustServiceImpl implements IPerformanceAdjustService {
             PerformanceAdjust::getStatus, AdjustStatus.fromCode(query.getStatus()));
         wrapper.eq(query.getEmployeeId() != null,
             PerformanceAdjust::getEmployeeId, query.getEmployeeId());
-        // 门店/组别筛选：含下级组别（与业绩查询/业绩明细的部门子树口径一致）。
-        if (query.getDeptId() != null) {
-            Long deptId = query.getDeptId();
-            // 注意：apply 不会自动加括号，内部 OR 必须显式包裹，否则 OR 会把关键字等后续 AND 条件顶掉
-            String subtree = "(dept_id = {0} OR dept_id IN (SELECT sd.dept_id FROM sys_dept sd"
-                + " WHERE sd.ancestors LIKE CONCAT('%', {0}, '%')))";
-            wrapper.apply(subtree, deptId);
+        // 门店/组别筛选：按角色数据权限部门集合过滤（未选门店=范围内全部门店）
+        if (deptIds != null) {
+            if (deptIds.isEmpty()) {
+                wrapper.eq(PerformanceAdjust::getId, -1L);
+            } else {
+                wrapper.in(PerformanceAdjust::getDeptId, deptIds);
+            }
         }
         // 关键字：调整单号/合同号/订单号 三字段模糊匹配（与实收调整列表同口径）
         if (StringUtils.isNotBlank(query.getKeyword())) {

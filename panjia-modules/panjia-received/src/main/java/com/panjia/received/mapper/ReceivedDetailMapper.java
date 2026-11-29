@@ -240,7 +240,7 @@ public interface ReceivedDetailMapper extends BaseMapper<ReceivedDetail> {
                OR grp.order_no LIKE CONCAT('%', #{keyword}::text, '%')
                OR grp.property_address LIKE CONCAT('%', #{keyword}::text, '%'))
         </if>
-        <if test="deptId != null">
+        <if test="deptIds != null and deptIds.size() > 0">
           AND EXISTS (
               SELECT 1
               FROM pj_received_detail d2
@@ -253,15 +253,16 @@ public interface ReceivedDetailMapper extends BaseMapper<ReceivedDetail> {
                 AND c2.period = grp.period
                 AND d2.detail_status = 'ACTIVE'
                 AND d2.received_apply_id IS NULL
-                AND (sd.dept_id = #{deptId}
-                     OR sd.ancestors LIKE CONCAT('%', #{deptId}, '%'))
+                AND sd.dept_id IN
+                <foreach collection="deptIds" item="scopeDeptId" open="(" separator="," close=")">#{scopeDeptId}</foreach>
           )
         </if>
+        <if test="deptIds != null and deptIds.size() == 0">AND 1 = 0</if>
         ORDER BY grp.business_date DESC, grp.biz_key
         </script>
         """)
     List<Map<String, Object>> selectPendingGroups(@Param("period") String period,
-                                                  @Param("deptId") Long deptId,
+                                                  @Param("deptIds") java.util.Collection<Long> deptIds,
                                                   @Param("keyword") String keyword,
                                                   @Param("bizType") String bizType,
                                                   @Param("employeeId") Long employeeId);

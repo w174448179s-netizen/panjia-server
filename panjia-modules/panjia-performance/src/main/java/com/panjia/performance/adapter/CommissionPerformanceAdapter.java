@@ -444,23 +444,23 @@ public class CommissionPerformanceAdapter implements CommissionPerformanceQueryP
     }
 
     @Override
-    public List<PerformanceContractSummaryDTO> listContractSummaries(String period, Long deptId, String factType, Long employeeId, String keyword) {
+    public List<PerformanceContractSummaryDTO> listContractSummaries(String period, java.util.Collection<Long> deptIds, String factType, Long employeeId, String keyword) {
         if (isReal(factType)) {
             ReceivedRealFactPort port = realPort();
             return port == null ? Collections.emptyList()
-                : port.listContractSummaries(period, deptId, employeeId, keyword);
+                : port.listContractSummaries(period, deptIds, employeeId, keyword);
         }
-        return factMapper.selectContractSummaries(period, factType, deptId, employeeId, keyword);
+        return factMapper.selectContractSummaries(period, factType, deptIds, employeeId, keyword);
     }
 
     @Override
     public List<PerformanceContractSummaryDTO> listDirectionalPeriodSummaries(Collection<String> bizKeys, String factType,
-                                                                             Long employeeId, Long deptId) {
+                                                                             Long employeeId, java.util.Collection<Long> deptIds) {
         if (!isReal(factType) || bizKeys == null || bizKeys.isEmpty()) {
             return Collections.emptyList();
         }
         ReceivedRealFactPort port = realPort();
-        return port == null ? Collections.emptyList() : port.listDirectionalPeriodSummaries(bizKeys, employeeId, deptId);
+        return port == null ? Collections.emptyList() : port.listDirectionalPeriodSummaries(bizKeys, employeeId, deptIds);
     }
 
     @Override
@@ -476,11 +476,11 @@ public class CommissionPerformanceAdapter implements CommissionPerformanceQueryP
     }
 
     @Override
-    public List<PerformanceContractSummaryDTO> listApprovedApplies(Long deptId, Long employeeId, String keyword, String bizType,
+    public List<PerformanceContractSummaryDTO> listApprovedApplies(java.util.Collection<Long> deptIds, Long employeeId, String keyword, String bizType,
                                                                    String refundFilter) {
         // 实收审批单行全部落在实收域；performance 域无 PERF_REAL 数据，端口缺失时返回空
         ReceivedRealFactPort port = realPort();
-        return port == null ? Collections.emptyList() : port.listApprovedApplies(deptId, employeeId, keyword, bizType, refundFilter);
+        return port == null ? Collections.emptyList() : port.listApprovedApplies(deptIds, employeeId, keyword, bizType, refundFilter);
     }
 
     @Override

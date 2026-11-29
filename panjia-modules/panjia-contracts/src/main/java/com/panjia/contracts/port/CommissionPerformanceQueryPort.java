@@ -121,7 +121,7 @@ public interface CommissionPerformanceQueryPort {
      * @param factType 事实口径（FactType code）
      * @return 合同维度摘要列表（仅 contract_no 非空的合同，按签约时间倒序由调用方排序）
      */
-    List<PerformanceContractSummaryDTO> listContractSummaries(String period, Long deptId, String factType, Long employeeId, String keyword);
+    List<PerformanceContractSummaryDTO> listContractSummaries(String period, Collection<Long> deptIds, String factType, Long employeeId, String keyword);
 
     /**
      * 按业务键集合跨期间返回「每期」有效实收正/负向及链原值（结佣实收按到账月归属结佣单用）。
@@ -135,7 +135,7 @@ public interface CommissionPerformanceQueryPort {
      * @return 每行 bizKey + period + 四个方向金额
      */
     List<PerformanceContractSummaryDTO> listDirectionalPeriodSummaries(Collection<String> bizKeys, String factType,
-                                                                      Long employeeId, Long deptId);
+                                                                      Long employeeId, Collection<Long> deptIds);
 
     /**
      * 按期间 + 业务键集合（合同号/订单号）统计跨合同去重员工数（结佣明细列表合计用）。
@@ -163,7 +163,7 @@ public interface CommissionPerformanceQueryPort {
      * @param refundFilter 退单三态筛选（可空；REFUND=仅退单，NORMAL=仅正常，空=全部）
      * @return 审批单行（按签约日期倒序，id 次序兜底）；无数据返回空列表
      */
-    List<PerformanceContractSummaryDTO> listApprovedApplies(Long deptId, Long employeeId, String keyword, String bizType,
+    List<PerformanceContractSummaryDTO> listApprovedApplies(Collection<Long> deptIds, Long employeeId, String keyword, String bizType,
                                                             String refundFilter);
 
     /**

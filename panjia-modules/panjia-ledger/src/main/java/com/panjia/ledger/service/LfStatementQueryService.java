@@ -42,8 +42,8 @@ public class LfStatementQueryService {
     private final LfExpenseService expenseService;
 
     public PageResult<LfStatementVO> list(LfStatementQuery query, PageQuery pageQuery,
-                                          Long loginDeptId, boolean allScope) {
-        LambdaQueryWrapper<LfStatementRow> wrapper = buildWrapper(query, loginDeptId, allScope);
+                                          com.panjia.common.datascope.PanjiaDataScopeResult scope) {
+        LambdaQueryWrapper<LfStatementRow> wrapper = buildWrapper(query, scope);
         if (wrapper == null) {
             return PageResult.build(List.of(), 0);
         }
@@ -51,7 +51,7 @@ public class LfStatementQueryService {
             pageQuery == null ? new PageQuery().build() : pageQuery.build(), wrapper);
         // 汇总与列表使用完全相同的筛选条件和数据权限，但不含排序、分页
         BigDecimal totalTransactionAmount = rowMapper.sumTransactionAmount(
-            buildWrapper(query, loginDeptId, allScope, false));
+            buildWrapper(query, scope, false));
         PageResult<LfStatementVO> result = PageResult.build(toVOs(page.getRecords()), page.getTotal());
         result.setSummary(Map.of("totalTransactionAmount",
             totalTransactionAmount == null ? BigDecimal.ZERO : totalTransactionAmount));
@@ -59,8 +59,9 @@ public class LfStatementQueryService {
     }
 
     /** 导出等不分页场景 */
-    public List<LfStatementVO> listAll(LfStatementQuery query, Long loginDeptId, boolean allScope) {
-        LambdaQueryWrapper<LfStatementRow> wrapper = buildWrapper(query, loginDeptId, allScope);
+    public List<LfStatementVO> listAll(LfStatementQuery query,
+                                       com.panjia.common.datascope.PanjiaDataScopeResult scope) {
+        LambdaQueryWrapper<LfStatementRow> wrapper = buildWrapper(query, scope);
         if (wrapper == null) {
             return List.of();
         }
@@ -68,9 +69,9 @@ public class LfStatementQueryService {
     }
 
     /** 当前数据范围内已导入的交易类型，供前端下拉选择 */
-    public List<String> transactionTypes(Long loginDeptId, boolean allScope) {
+    public List<String> transactionTypes(com.panjia.common.datascope.PanjiaDataScopeResult scope) {
         LambdaQueryWrapper<LfStatementRow> wrapper = new LambdaQueryWrapper<>();
-        if (!applyDataScope(wrapper, loginDeptId, allScope)) {
+        if (!applyDataScope(wrapper, scope)) {
             return List.of();
         }
         wrapper.select(LfStatementRow::getTransactionType)
@@ -86,13 +87,14 @@ public class LfStatementQueryService {
         return expenseService.loadExpenseSubjects();
     }
 
-    private LambdaQueryWrapper<LfStatementRow> buildWrapper(LfStatementQuery query, Long loginDeptId,
-                                                            boolean allScope) {
-        return buildWrapper(query, loginDeptId, allScope, true);
+    private LambdaQueryWrapper<LfStatementRow> buildWrapper(LfStatementQuery query,
+                                                            com.panjia.common.datascope.PanjiaDataScopeResult scope) {
+        return buildWrapper(query, scope, true);
     }
 
-    private LambdaQueryWrapper<LfStatementRow> buildWrapper(LfStatementQuery query, Long loginDeptId,
-                                                            boolean allScope, boolean ordered) {
+    private LambdaQueryWrapper<LfStatementRow> buildWrapper(LfStatementQuery query,
+                                                            com.panjia.common.datascope.PanjiaDataScopeResult scope,
+                                                            boolean ordered) {
         LambdaQueryWrapper<LfStatementRow> wrapper = new LambdaQueryWrapper<>();
         if (query != null) {
             wrapper.eq(StringUtils.isNotBlank(query.getPeriod()), LfStatementRow::getPeriod, query.getPeriod())
@@ -124,7 +126,7 @@ public class LfStatementQueryService {
                     .or().like(LfStatementRow::getCounterpartyName, query.getKeyword()));
             }
         }
-        if (!applyDataScope(wrapper, loginDeptId, allScope)) {
+        if (!applyDataScope(wrapper, scope)) {
             return null;
         }
         if (ordered) {
@@ -133,18 +135,22 @@ public class LfStatementQueryService {
         return wrapper;
     }
 
+    /**
+     * 数据权限：完全按角色 data_scope。
+     * 全部→不限；部门范围→角色部门集合（另追加各根部门的祖先，兼容集团/上级归属行）；仅本人→理房通流水无员工归属，返回空。
+     */
     private boolean applyDataScope(LambdaQueryWrapper<LfStatementRow> wrapper,
-                                   Long loginDeptId, boolean allScope) {
-        if (allScope) {
+                                   com.panjia.common.datascope.PanjiaDataScopeResult scope) {
+        if (scope == null || scope.isUnrestricted()) {
             return true;
         }
-        if (loginDeptId == null) {
+        if (scope.isSelfOnly()) {
             return false;
         }
-        List<Long> deptIds = new java.util.ArrayList<>(expenseService.loadSubtree(loginDeptId).stream()
-            .map(com.panjia.ledger.dto.DeptRowDTO::getDeptId).toList());
-        deptIds.addAll(rowMapper.selectAncestorDeptIds(loginDeptId));
-        deptIds = deptIds.stream().distinct().toList();
+        java.util.Set<Long> deptIds = new java.util.LinkedHashSet<>(scope.allowedDeptIdList());
+        for (Long root : scope.getRoots()) {
+            deptIds.addAll(rowMapper.selectAncestorDeptIds(root));
+        }
         if (deptIds.isEmpty()) {
             return false;
         }

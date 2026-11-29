@@ -120,11 +120,10 @@ public class ReceivedAdjustServiceImpl implements IReceivedAdjustService {
 
     @Override
     public PageResult<ReceivedAdjust> list(ReceivedAdjustBo query, PageQuery pageQuery) {
-        if (query != null) {
-            query.setDeptId(DeptScopeUtils.enforceSelfDeptScope(
-                query.getDeptId(), deptService::selectDeptAndChildById, "实收调整"));
-        }
-        LambdaQueryWrapper<ReceivedAdjust> wrapper = buildQueryWrapper(query);
+        // 数据权限：按角色数据权限；未选门店=范围内全部门店合并，选了门店=该门店及下级
+        List<Long> deptIds = query == null ? null : DeptScopeUtils.resolveQueryDeptIds(
+            query.getDeptId(), deptService::selectDeptAndChildById, "实收调整");
+        LambdaQueryWrapper<ReceivedAdjust> wrapper = buildQueryWrapper(query, deptIds);
         wrapper.orderByDesc(ReceivedAdjust::getCreateTime);
 
         Page<ReceivedAdjust> page = receivedAdjustMapper.selectPage(pageQuery.build(), wrapper);
@@ -135,13 +134,13 @@ public class ReceivedAdjustServiceImpl implements IReceivedAdjustService {
 
     @Override
     public List<String> distinctBizTypes(ReceivedAdjustBo query) {
-        Long deptId = query == null ? null : DeptScopeUtils.enforceSelfDeptScope(
+        List<Long> deptIds = query == null ? null : DeptScopeUtils.resolveQueryDeptIds(
             query.getDeptId(), deptService::selectDeptAndChildById, "实收调整");
         return receivedAdjustMapper.selectDistinctBizTypes(
-            query == null ? null : query.getPeriod(), deptId, query == null ? null : query.getEmployeeId());
+            query == null ? null : query.getPeriod(), deptIds, query == null ? null : query.getEmployeeId());
     }
 
-    private LambdaQueryWrapper<ReceivedAdjust> buildQueryWrapper(ReceivedAdjustBo query) {
+    private LambdaQueryWrapper<ReceivedAdjust> buildQueryWrapper(ReceivedAdjustBo query, List<Long> deptIds) {
         LambdaQueryWrapper<ReceivedAdjust> wrapper = new LambdaQueryWrapper<>();
         if (query == null) {
             return wrapper;
@@ -153,11 +152,12 @@ public class ReceivedAdjustServiceImpl implements IReceivedAdjustService {
         wrapper.eq(StringUtils.isNotBlank(query.getBizType()), ReceivedAdjust::getBizType, query.getBizType());
         wrapper.eq(StringUtils.isNotBlank(query.getAdjustType()),
             ReceivedAdjust::getAdjustType, query.getAdjustType());
-        if (query.getDeptId() != null) {
-            Long deptId = query.getDeptId();
-            // 注意：apply 不会自动加括号，内部 OR 必须显式包裹，否则 OR 会把关键字等后续 AND 条件顶掉
-            wrapper.apply("(dept_id = {0} OR dept_id IN (SELECT sd.dept_id FROM sys_dept sd"
-                + " WHERE sd.ancestors LIKE CONCAT('%', {0}, '%')))", deptId);
+        if (deptIds != null) {
+            if (deptIds.isEmpty()) {
+                wrapper.eq(ReceivedAdjust::getId, -1L);
+            } else {
+                wrapper.in(ReceivedAdjust::getDeptId, deptIds);
+            }
         }
         if (StringUtils.isNotBlank(query.getKeyword())) {
             String kw = query.getKeyword().trim();

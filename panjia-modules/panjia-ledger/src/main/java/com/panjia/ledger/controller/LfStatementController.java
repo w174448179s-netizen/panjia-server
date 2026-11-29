@@ -1,7 +1,7 @@
 package com.panjia.ledger.controller;
 
 import cn.dev33.satoken.annotation.SaCheckPermission;
-import cn.dev33.satoken.stp.StpUtil;
+import com.panjia.common.datascope.PanjiaDataScopeService;
 import com.panjia.ledger.domain.LedgerSubject;
 import com.panjia.ledger.domain.LfMatchResult;
 import com.panjia.ledger.dto.LfAllocBo;
@@ -39,18 +39,20 @@ public class LfStatementController {
 
     private final LfStatementImportService importService;
     private final LfStatementQueryService queryService;
+    /** 角色数据权限解析（完全按 sys_role.data_scope） */
+    private final PanjiaDataScopeService dataScopeService;
 
     @SaCheckPermission("ledger:lf:list")
     @GetMapping("/list")
     public R<PageResult<LfStatementVO>> list(@ModelAttribute LfStatementQuery query,
                                              @ModelAttribute PageQuery pageQuery) {
-        return R.ok(queryService.list(query, pageQuery, LoginHelper.getDeptId(), allScope()));
+        return R.ok(queryService.list(query, pageQuery, dataScopeService.resolve()));
     }
 
     @SaCheckPermission("ledger:lf:list")
     @GetMapping("/transactionTypes")
     public R<List<String>> transactionTypes() {
-        return R.ok(queryService.transactionTypes(LoginHelper.getDeptId(), allScope()));
+        return R.ok(queryService.transactionTypes(dataScopeService.resolve()));
     }
 
     @SaCheckPermission("ledger:lf:list")
@@ -111,7 +113,7 @@ public class LfStatementController {
     @SaCheckPermission("ledger:lf:export")
     @PostMapping("/export")
     public void export(@ModelAttribute LfStatementQuery query, HttpServletResponse response) {
-        List<LfStatementVO> list = queryService.listAll(query, LoginHelper.getDeptId(), allScope());
+        List<LfStatementVO> list = queryService.listAll(query, dataScopeService.resolve());
         List<LfStatementExcelRow> rows = new ArrayList<>(list.size());
         for (LfStatementVO vo : list) {
             LfStatementExcelRow row = new LfStatementExcelRow();
@@ -134,11 +136,4 @@ public class LfStatementController {
         ExcelBuilder.of(rows, LfStatementExcelRow.class).sheetName("理房通流水").toResponse(response);
     }
 
-    private boolean allScope() {
-        try {
-            return StpUtil.hasPermission("ledger:lf:all");
-        } catch (Exception e) {
-            return false;
-        }
-    }
 }

@@ -6,6 +6,8 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.panjia.contracts.dto.PointsRuleDTO;
 import com.panjia.contracts.dto.ScoreDetailSyncDTO;
 import com.panjia.contracts.dto.ScoreFactsDTO;
+import com.panjia.common.datascope.PanjiaDataScopeResult;
+import com.panjia.common.datascope.PanjiaDataScopeService;
 import com.panjia.contracts.dto.ScoreSummarySyncDTO;
 import com.panjia.people.domain.Employee;
 import com.panjia.people.domain.PerformanceScore;
@@ -63,15 +65,6 @@ public class ScoreServiceImpl implements ScoreService {
     /** 钉钉积分同步的固定来源批次号（负值，与导入批次正 ID 区分，便于按整月替换） */
     private static final long DINGTALK_SOURCE_BATCH_ID = -1L;
 
-    /** 超级管理员角色键（全量数据权限） */
-    private static final String ROLE_KEY_SUPERADMIN = "superadmin";
-
-    /** 总监角色键（全量数据权限） */
-    private static final String ROLE_KEY_DIRECTOR = "director";
-
-    /** 店长角色键（本门店数据权限） */
-    private static final String ROLE_KEY_MANAGER = "manager";
-
     private final PerformanceScoreMapper scoreMapper;
     private final ScoreDetailMapper scoreDetailMapper;
     private final EmployeeMapper employeeMapper;
@@ -80,6 +73,8 @@ public class ScoreServiceImpl implements ScoreService {
     private final ScoreGradePolicy scoreGradePolicy;
     private final ScoreAttendDaysResolver attendDaysResolver;
     private final ScorePerfSchemeResolver scorePerfSchemeResolver;
+    /** 角色数据权限解析（完全按 sys_role.data_scope） */
+    private final PanjiaDataScopeService dataScopeService;
 
     // ==================== 导入同步（ScoreArchiveHandler） ====================
 
@@ -409,15 +404,30 @@ public class ScoreServiceImpl implements ScoreService {
             wrapper.in(PerformanceScore::getEmployeeId, matchedIds);
         }
 
-        if (query.getDeptId() != null) {
-            List<Long> deptIds = deptPort.findDeptAndChildIds(query.getDeptId());
-            List<Long> employeeIds = employeeMapper.selectList(
-                    new LambdaQueryWrapper<Employee>().in(Employee::getDeptId, deptIds))
-                .stream().map(Employee::getEmployeeId).toList();
-            if (employeeIds.isEmpty()) {
+        // 数据权限完全按角色 sys_role.data_scope：全部→不限；部门范围→角色部门集合；仅本人→本人
+        PanjiaDataScopeResult scope = dataScopeService.resolve();
+        if (scope.isSelfOnly()) {
+            Long myEmployeeId = findEmployeeIdByUserId(LoginHelper.getUserId());
+            if (myEmployeeId == null) {
                 return PageResult.build(List.of(), 0L);
             }
-            wrapper.in(PerformanceScore::getEmployeeId, employeeIds);
+            wrapper.eq(PerformanceScore::getEmployeeId, myEmployeeId);
+        } else {
+            List<Long> deptIds = scope.isUnrestricted()
+                ? (query.getDeptId() == null ? null : deptPort.findDeptAndChildIds(query.getDeptId()))
+                : resolveScopeDeptIds(scope, query.getDeptId(), "评分");
+            if (deptIds != null) {
+                if (deptIds.isEmpty()) {
+                    return PageResult.build(List.of(), 0L);
+                }
+                List<Long> employeeIds = employeeMapper.selectList(
+                        new LambdaQueryWrapper<Employee>().in(Employee::getDeptId, deptIds))
+                    .stream().map(Employee::getEmployeeId).toList();
+                if (employeeIds.isEmpty()) {
+                    return PageResult.build(List.of(), 0L);
+                }
+                wrapper.in(PerformanceScore::getEmployeeId, employeeIds);
+            }
         }
 
         wrapper.orderByDesc(PerformanceScore::getScoreMonth)
@@ -457,8 +467,9 @@ public class ScoreServiceImpl implements ScoreService {
         LambdaQueryWrapper<PerformanceScore> wrapper = new LambdaQueryWrapper<>();
         applyMonthRange(wrapper, query);
 
-        if (hasRole(ROLE_KEY_SUPERADMIN) || hasRole(ROLE_KEY_DIRECTOR)) {
-            // 超管/总监：全量，支持部门/员工/姓名工号筛选
+        PanjiaDataScopeResult scope = dataScopeService.resolve();
+        if (scope.isUnrestricted()) {
+            // 全部数据权限：支持部门/员工/姓名工号筛选
             wrapper.eq(query.getEmployeeId() != null, PerformanceScore::getEmployeeId, query.getEmployeeId());
             if (StringUtils.isNotBlank(query.getEmployeeName()) || StringUtils.isNotBlank(query.getEmployeeCode())) {
                 List<Long> matchedIds = findEmployeeIds(query.getEmployeeName(), query.getEmployeeCode());
@@ -477,16 +488,15 @@ public class ScoreServiceImpl implements ScoreService {
                 }
                 wrapper.in(PerformanceScore::getEmployeeId, employeeIds);
             }
-        } else if (hasRole(ROLE_KEY_MANAGER)) {
-            // 店长：本门店子树
-            Employee me = employeeMapper.selectOne(new LambdaQueryWrapper<Employee>()
-                .eq(Employee::getEmployeeId, myEmployeeId)
-                .select(Employee::getDeptId)
-                .last("limit 1"));
-            if (me == null || me.getDeptId() == null) {
+        } else if (scope.isSelfOnly()) {
+            // 仅本人数据权限
+            wrapper.eq(PerformanceScore::getEmployeeId, myEmployeeId);
+        } else {
+            // 部门范围数据权限（本部门 / 本部门及以下 / 自定义多门店）
+            List<Long> deptIds = resolveScopeDeptIds(scope, query.getDeptId(), "评分");
+            if (deptIds.isEmpty()) {
                 return PageResult.build(List.of(), 0L);
             }
-            List<Long> deptIds = deptPort.findDeptAndChildIds(me.getDeptId());
             List<Long> employeeIds = employeeMapper.selectList(
                     new LambdaQueryWrapper<Employee>().in(Employee::getDeptId, deptIds))
                 .stream().map(Employee::getEmployeeId).toList();
@@ -494,9 +504,6 @@ public class ScoreServiceImpl implements ScoreService {
                 return PageResult.build(List.of(), 0L);
             }
             wrapper.in(PerformanceScore::getEmployeeId, employeeIds);
-        } else {
-            // 员工/经纪人/人事等：仅本人
-            wrapper.eq(PerformanceScore::getEmployeeId, myEmployeeId);
         }
 
         wrapper.orderByDesc(PerformanceScore::getScoreMonth)
@@ -527,18 +534,16 @@ public class ScoreServiceImpl implements ScoreService {
     }
 
     /**
-     * 判断当前登录用户是否拥有指定角色键。
+     * 按角色数据权限解析评分查询的部门范围：指定部门时校验越权，否则返回角色允许的部门集合。
      */
-    private boolean hasRole(String roleKey) {
-        try {
-            var loginUser = LoginHelper.getLoginUser();
-            if (loginUser == null || loginUser.getRoles() == null) {
-                return false;
+    private List<Long> resolveScopeDeptIds(PanjiaDataScopeResult scope, Long requestedDeptId, String bizLabel) {
+        if (requestedDeptId != null) {
+            if (!scope.getDeptIds().contains(requestedDeptId)) {
+                throw new ServiceException("无权访问该部门" + bizLabel + "数据");
             }
-            return loginUser.getRoles().stream().anyMatch(r -> roleKey.equals(r.getRoleKey()));
-        } catch (Exception e) {
-            return false;
+            return deptPort.findDeptAndChildIds(requestedDeptId);
         }
+        return scope.allowedDeptIdList();
     }
 
     // ==================== 每日明细查询（综合查询→积分查询→展开行） ====================
@@ -556,18 +561,18 @@ public class ScoreServiceImpl implements ScoreService {
         LambdaQueryWrapper<ScoreDetail> wrapper = new LambdaQueryWrapper<ScoreDetail>()
             .eq(ScoreDetail::getScoreMonth, monthStart);
 
-        if (hasRole(ROLE_KEY_SUPERADMIN) || hasRole(ROLE_KEY_DIRECTOR)) {
-            // 超管/总监：全量
-        } else if (hasRole(ROLE_KEY_MANAGER)) {
-            // 店长：本门店子树
-            Employee me = employeeMapper.selectOne(new LambdaQueryWrapper<Employee>()
-                .eq(Employee::getEmployeeId, myEmployeeId)
-                .select(Employee::getDeptId)
-                .last("limit 1"));
-            if (me == null || me.getDeptId() == null) {
+        PanjiaDataScopeResult scope = dataScopeService.resolve();
+        if (scope.isUnrestricted()) {
+            // 全部数据权限：全量
+        } else if (scope.isSelfOnly()) {
+            // 仅本人数据权限
+            wrapper.eq(ScoreDetail::getEmployeeId, myEmployeeId);
+        } else {
+            // 部门范围数据权限（本部门 / 本部门及以下 / 自定义多门店）
+            List<Long> deptIds = resolveScopeDeptIds(scope, null, "评分明细");
+            if (deptIds.isEmpty()) {
                 return List.of();
             }
-            List<Long> deptIds = deptPort.findDeptAndChildIds(me.getDeptId());
             List<Long> employeeIds = employeeMapper.selectList(
                     new LambdaQueryWrapper<Employee>().in(Employee::getDeptId, deptIds))
                 .stream().map(Employee::getEmployeeId).toList();
@@ -575,9 +580,6 @@ public class ScoreServiceImpl implements ScoreService {
                 return List.of();
             }
             wrapper.in(ScoreDetail::getEmployeeId, employeeIds);
-        } else {
-            // 员工/经纪人/人事等：仅本人
-            wrapper.eq(ScoreDetail::getEmployeeId, myEmployeeId);
         }
 
         wrapper.orderByAsc(ScoreDetail::getEmployeeId)

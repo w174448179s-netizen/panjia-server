@@ -21,8 +21,11 @@ public enum FactType {
     /** 归属部门 ID（值为 dept_id；按归属月记录调店时间轴，收支报表按月份取当时部门） */
     DEPT("归属部门"),
 
-    /** 是否缴社保 */
+    /** 是否缴社保（由 SOCIAL_STATUS 派生，保留给算薪引擎使用） */
     SOCIAL("社保"),
+
+    /** 社保状态（COMPANY=本公司缴纳 / EXTERNAL=他处已缴 / NONE=未缴纳） */
+    SOCIAL_STATUS("社保状态"),
 
     /** 社保金额（自定义；null=用全局默认算法，仅 SOCIAL=true 时生效） */
     SOCIAL_FEE("社保金额"),

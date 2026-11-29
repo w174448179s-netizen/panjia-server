@@ -1,6 +1,7 @@
 package com.panjia.ledger.controller;
 
 import cn.dev33.satoken.annotation.SaCheckPermission;
+import com.panjia.common.datascope.PanjiaDataScopeService;
 import com.panjia.ledger.domain.LedgerEntry;
 import com.panjia.ledger.dto.LedgerEntryExcelRow;
 import com.panjia.ledger.dto.LedgerEntryVO;
@@ -28,6 +29,7 @@ import java.util.List;
 public class LedgerEntryController {
 
     private final LedgerEntryService entryService;
+    private final PanjiaDataScopeService dataScopeService;
 
     @SaCheckPermission("ledger:entry:list")
     @GetMapping("/list")
@@ -35,7 +37,7 @@ public class LedgerEntryController {
                                        @RequestParam(required = false) String direction,
                                        @RequestParam(required = false) Long deptId,
                                        @RequestParam(required = false) Long subjectId) {
-        return R.ok(entryService.list(period, direction, deptId, subjectId));
+        return R.ok(entryService.list(period, direction, deptId, subjectId, dataScopeService.resolve()));
     }
 
     /**
@@ -65,7 +67,7 @@ public class LedgerEntryController {
                        @RequestParam(required = false) Long deptId,
                        @RequestParam(required = false) Long subjectId,
                        HttpServletResponse response) {
-        List<LedgerEntryVO> list = entryService.list(period, direction, deptId, subjectId);
+        List<LedgerEntryVO> list = entryService.list(period, direction, deptId, subjectId, dataScopeService.resolve());
         List<LedgerEntryExcelRow> rows = new ArrayList<>(list.size());
         for (LedgerEntryVO vo : list) {
             LedgerEntryExcelRow row = new LedgerEntryExcelRow();

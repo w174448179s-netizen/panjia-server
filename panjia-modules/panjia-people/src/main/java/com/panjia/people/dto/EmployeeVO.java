@@ -39,8 +39,11 @@ public class EmployeeVO {
     /** 职级编码 */
     private String levelCode;
 
-    /** 是否缴社保 */
+    /** 是否缴社保（他处已缴时为 true，不扣未参保提点） */
     private Boolean socialInsured;
+
+    /** 社保状态（COMPANY=本公司缴纳 / EXTERNAL=他处已缴 / NONE=未缴纳） */
+    private String socialStatus;
 
     /** 社保金额（自定义；null=用全局默认算法） */
     private BigDecimal socialFee;

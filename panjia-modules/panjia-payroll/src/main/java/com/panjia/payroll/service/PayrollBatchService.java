@@ -69,7 +69,7 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class PayrollBatchService {
 
-    private static final String ROLE_KEY_MANAGER = "manager";
+
 
     /** 员工工资查询可见月数参数键（参数管理 sys_config）；N<=0 或未配置 = 不限制 */
     private static final String CONFIG_KEY_SALARY_QUERY_RECENT_MONTHS = "panjia.payroll.salary.query.recent-months";
@@ -90,6 +90,8 @@ public class PayrollBatchService {
     private final ApplicationEventPublisher eventPublisher;
     private final ApprovalPort approvalPort;
     private final EmployeeMainDataQueryPort employeeMainDataQueryPort;
+    /** 角色数据权限解析（完全按 sys_role.data_scope） */
+    private final com.panjia.common.datascope.PanjiaDataScopeService dataScopeService;
     private final ConversionFactorPort conversionFactorPort;
     private final PeopleAttendanceApprovalQueryPort attendanceApprovalQueryPort;
     private final PeopleScoreApprovalQueryPort scoreApprovalQueryPort;
@@ -1187,30 +1189,25 @@ public class PayrollBatchService {
             && !limitToRecentQueryMonths(myVisiblePeriodsDesc(me.getEmployeeId())).contains(period)) {
             return List.of();
         }
-        List<CommissionItemDTO> items = commissionQueryPort.findNewSignByDept(period, me.getDeptId());
-        // 数据权限：仅店长可看本门店团队新签；普通员工（经纪人等）只能看本人，防止越权查看同门店他人业绩
-        if (!hasRole(ROLE_KEY_MANAGER)) {
-            items = items.stream()
+        // 数据权限完全按角色 data_scope：仅本人→本人；部门范围→角色门店（未配置则本人门店）
+        var scope = dataScopeService.resolve();
+        if (scope.isSelfOnly()) {
+            return enrichConvertedAmounts(commissionQueryPort.findNewSignByDept(period, me.getDeptId()).stream()
                 .filter(it -> Objects.equals(it.getEmployeeId(), me.getEmployeeId()))
-                .toList();
+                .toList());
         }
-        return enrichConvertedAmounts(items);
+        List<Long> deptIds = scope.isUnrestricted() || scope.getRoots().isEmpty()
+            ? List.of(me.getDeptId())
+            : new java.util.ArrayList<>(scope.getRoots());
+        java.util.Map<Object, CommissionItemDTO> merged = new java.util.LinkedHashMap<>();
+        for (Long deptId : deptIds) {
+            for (CommissionItemDTO item : commissionQueryPort.findNewSignByDept(period, deptId)) {
+                merged.putIfAbsent(item.getItemId() != null ? item.getItemId() : item, item);
+            }
+        }
+        return enrichConvertedAmounts(new java.util.ArrayList<>(merged.values()));
     }
 
-    /**
-     * 判断当前登录用户是否拥有指定角色键（用于本人页的服务端数据权限判定）。
-     */
-    private boolean hasRole(String roleKey) {
-        try {
-            var loginUser = LoginHelper.getLoginUser();
-            if (loginUser == null || loginUser.getRoles() == null) {
-                return false;
-            }
-            return loginUser.getRoles().stream().anyMatch(r -> roleKey.equals(r.getRoleKey()));
-        } catch (Exception e) {
-            return false;
-        }
-    }
 
     /**
      * 组织工资明细页（总监/财务）：查指定门店团队成员的新签明细。

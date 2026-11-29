@@ -2,6 +2,9 @@ package com.panjia.people.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.panjia.common.datascope.PanjiaDataScopeResult;
+import com.panjia.common.datascope.PanjiaDataScopeService;
+import com.panjia.common.util.DeptScopeUtils;
 import com.panjia.people.domain.Contract;
 import com.panjia.people.domain.Employee;
 import com.panjia.people.dto.ContractCreateDTO;
@@ -19,6 +22,7 @@ import org.dromara.common.core.domain.PageResult;
 import org.dromara.common.core.exception.ServiceException;
 import org.dromara.common.core.utils.StringUtils;
 import org.dromara.common.mybatis.core.page.PageQuery;
+import org.dromara.common.satoken.utils.LoginHelper;
 import org.dromara.system.domain.vo.SysOssVo;
 import org.dromara.system.service.ISysOssService;
 import org.springframework.stereotype.Service;
@@ -55,8 +59,51 @@ public class ContractServiceImpl implements ContractService {
     private final EmployeeMapper employeeMapper;
     private final DeptPort deptPort;
     private final ISysOssService ossService;
+    /** 角色数据权限解析（完全按 sys_role.data_scope） */
+    private final PanjiaDataScopeService dataScopeService;
 
     // ==================== 查询 ====================
+
+    /**
+     * 行级数据权限校验：当前登录用户是否有权访问指定部门的合同数据。
+     * 超管 / 无归属部门 / 无登录上下文 → 不限制；其余仅本部门（含下级）可见。
+     */
+    private void assertContractDeptScope(Long deptId) {
+        List<Long> scope = DeptScopeUtils.selfDeptSubtree(deptPort::findDeptAndChildIds);
+        if (scope != null && (deptId == null || !scope.contains(deptId))) {
+            throw new ServiceException("无权操作该合同数据");
+        }
+    }
+
+    /**
+     * 按角色数据权限追加合同列表的部门过滤：
+     * 全部→不限；部门范围→角色允许部门（未选门店时）或校验所选门店；仅本人→本人合同。
+     */
+    private void applyDataScope(LambdaQueryWrapper<Contract> wrapper, Long requestedDeptId) {
+        PanjiaDataScopeResult scope = dataScopeService.resolve();
+        if (scope.isUnrestricted()) {
+            return;
+        }
+        if (scope.isSelfOnly()) {
+            Employee me = employeeMapper.selectOne(new LambdaQueryWrapper<Employee>()
+                .eq(Employee::getUserId, LoginHelper.getUserId())
+                .select(Employee::getEmployeeId)
+                .last("limit 1"));
+            wrapper.eq(Contract::getEmployeeId, me == null ? -1L : me.getEmployeeId());
+            return;
+        }
+        if (requestedDeptId != null) {
+            if (!scope.getDeptIds().contains(requestedDeptId)) {
+                throw new ServiceException("无权访问该部门合同数据");
+            }
+            return;
+        }
+        if (scope.getDeptIds().isEmpty()) {
+            wrapper.eq(Contract::getContractId, -1L);
+            return;
+        }
+        wrapper.in(Contract::getDeptId, scope.getDeptIds());
+    }
 
     @Override
     public PageResult<ContractVO> pageList(ContractQuery query, PageQuery pageQuery) {
@@ -79,8 +126,10 @@ public class ContractServiceImpl implements ContractService {
             List<Long> deptIds = deptPort.findDeptAndChildIds(query.getDeptId());
             wrapper.in(Contract::getDeptId, deptIds);
         }
+        // 角色数据权限（sys_role.data_scope）：不再写死本部门，完全按角色配置过滤
+        applyDataScope(wrapper, query.getDeptId());
 
-        Page<Contract> page = contractMapper.selectPage(pageQuery.build(), wrapper);
+        Page<Contract> page = contractMapper.selectPageWithDataScope(pageQuery.build(), wrapper);
         List<ContractVO> vos = page.getRecords().stream().map(this::toVO).toList();
         enrich(vos);
         return PageResult.build(vos, page.getTotal());
@@ -115,8 +164,13 @@ public class ContractServiceImpl implements ContractService {
         if (!CONTRACT_TYPES.contains(type)) {
             throw new ServiceException("非法合同类型：{}", dto.getContractType());
         }
-        if (employeeMapper.selectById(dto.getEmployeeId()) == null) {
+        Employee employee = employeeMapper.selectById(dto.getEmployeeId());
+        if (employee == null) {
             throw new ServiceException("员工不存在，employeeId={}", dto.getEmployeeId());
+        }
+        assertContractDeptScope(employee.getDeptId());
+        if (dto.getDeptId() != null) {
+            assertContractDeptScope(dto.getDeptId());
         }
         // 同员工同类型同开始日唯一（唯一索引兜底，此处先查给出友好提示）
         Long exists = contractMapper.selectCount(new LambdaQueryWrapper<Contract>()
@@ -147,6 +201,7 @@ public class ContractServiceImpl implements ContractService {
         if (contract == null) {
             throw new ServiceException("合同不存在，contractId={}", contractId);
         }
+        assertContractDeptScope(contract.getDeptId());
         if (StringUtils.isNotBlank(dto.getContractType())) {
             String type = dto.getContractType().trim();
             if (!CONTRACT_TYPES.contains(type)) {
@@ -181,6 +236,10 @@ public class ContractServiceImpl implements ContractService {
         if (contractIds == null || contractIds.isEmpty()) {
             return;
         }
+        List<Contract> contracts = contractMapper.selectByIds(contractIds);
+        for (Contract c : contracts) {
+            assertContractDeptScope(c.getDeptId());
+        }
         contractMapper.deleteByIds(contractIds);
     }
 
@@ -191,9 +250,11 @@ public class ContractServiceImpl implements ContractService {
         LocalDate today = LocalDate.now();
         LocalDate remindEnd = today.plusDays(EXPIRE_REMIND_DAYS);
         // 只查有固定期限的合同（无固定期限不参与到期提醒）
-        List<Contract> contracts = contractMapper.selectList(new LambdaQueryWrapper<Contract>()
+        LambdaQueryWrapper<Contract> expiringWrapper = new LambdaQueryWrapper<Contract>()
             .isNotNull(Contract::getEndDate)
-            .le(Contract::getEndDate, remindEnd));
+            .le(Contract::getEndDate, remindEnd);
+        applyDataScope(expiringWrapper, null);
+        List<Contract> contracts = contractMapper.selectListWithDataScope(expiringWrapper);
 
         // 按 (employeeId, contractType) 取最新一条：start_date desc → create_time desc
         Map<String, Contract> latestByKey = new LinkedHashMap<>();

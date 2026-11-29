@@ -64,8 +64,11 @@ public class EmployeeUpdateDTO {
     /** 状态（ACTIVE/PARTTIME/LEFT/PENDING） */
     private String status;
 
-    /** 是否缴社保 */
+    /** 是否缴社保（兼容旧调用；socialStatus 优先） */
     private Boolean socialInsured;
+
+    /** 社保状态（COMPANY=本公司缴纳 / EXTERNAL=他处已缴 / NONE=未缴纳；null=兼容旧调用自动派生） */
+    private String socialStatus;
 
     /** 社保金额（自定义；null=不修改/用全局默认算法） */
     private BigDecimal socialFee;

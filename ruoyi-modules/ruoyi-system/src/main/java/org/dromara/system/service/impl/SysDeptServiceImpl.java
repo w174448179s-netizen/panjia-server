@@ -437,6 +437,18 @@ public class SysDeptServiceImpl implements ISysDeptService, DeptService {
     }
 
     @Override
+    public Map<Long, String> selectDeptAncestorsByIds(Collection<Long> deptIds) {
+        if (CollUtil.isEmpty(deptIds)) {
+            return Collections.emptyMap();
+        }
+        List<SysDept> list = deptMapper.lambda()
+            .select(SysDept::getDeptId, SysDept::getAncestors)
+            .in(SysDept::getDeptId, deptIds)
+            .list();
+        return StreamUtils.toMap(list, SysDept::getDeptId, SysDept::getAncestors);
+    }
+
+    @Override
     public List<Long> selectDeptAndChildById(Long deptId) {
         return deptMapper.selectDeptAndChildById(deptId);
     }

@@ -6,6 +6,7 @@ import cn.dev33.satoken.context.mock.SaResponseForMock;
 import cn.dev33.satoken.context.mock.SaStorageForMock;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import com.panjia.common.datascope.PanjiaDataScopeResult;
 import com.panjia.common.util.DeptScopeUtils;
 import com.panjia.commission.domain.ApplicationStatus;
 import com.panjia.commission.domain.CommissionApplication;
@@ -117,6 +118,10 @@ public class CommissionApplicationService {
     private final ApprovalPort approvalPort;
     private final ConfigService configService;
     private final DeptService deptService;
+    /** 角色数据权限解析（完全按 sys_role.data_scope） */
+    private final com.panjia.common.datascope.PanjiaDataScopeService dataScopeService;
+    /** 员工档案查询（仅本人数据权限时按登录用户解析 employeeId） */
+    private final com.panjia.contracts.port.EmployeeMainDataQueryPort employeeMainDataQueryPort;
     private final TaskExecutor taskExecutor;
     /** 实收域端口：实收自动审批通过触发结佣自动发起时，回填实收审批单留痕 */
     private final ReceivedApplyPort receivedApplyPort;
@@ -1681,7 +1686,7 @@ public class CommissionApplicationService {
      * 这里要求「结果业务键属于本分片」才接受，保证每个业务键只由一个分片返回一次。
      */
     private Map<String, List<PerformanceContractSummaryDTO>> loadReceivedPeriodStats(Collection<String> bizKeys,
-                                                                                   Long employeeId, Long deptId) {
+                                                                                   Long employeeId, Collection<Long> deptIds) {
         Map<String, List<PerformanceContractSummaryDTO>> statsByKey = new HashMap<>();
         if (bizKeys == null || bizKeys.isEmpty()) {
             return statsByKey;
@@ -1689,7 +1694,7 @@ public class CommissionApplicationService {
         for (List<String> chunk : chunkKeys(bizKeys)) {
             Set<String> chunkSet = new HashSet<>(chunk);
             for (PerformanceContractSummaryDTO pc
-                : performanceQueryPort.listDirectionalPeriodSummaries(chunk, FACT_TYPE_REAL, employeeId, deptId)) {
+                : performanceQueryPort.listDirectionalPeriodSummaries(chunk, FACT_TYPE_REAL, employeeId, deptIds)) {
                 if (StringUtils.isBlank(pc.getBizKey()) || !chunkSet.contains(pc.getBizKey())) {
                     continue;
                 }
@@ -1936,10 +1941,14 @@ public class CommissionApplicationService {
                 .like(CommissionApplication::getContractNo, query.getKeyword())
                 .or().like(CommissionApplication::getOrderNo, query.getKeyword())
                 .or().like(CommissionApplication::getPropertyAddress, query.getKeyword()));
-        // 部门数据权限：业务角色（总监/店长/经纪人）限定本部门（含下级）；财务/超管不限制
-        Long effectiveDeptId = DeptScopeUtils.enforceSelfDeptScope(query.getDeptId(), deptService::selectDeptAndChildById, "结佣");
-        if (effectiveDeptId != null) {
-            wrapper.in(CommissionApplication::getDeptId, deptService.selectDeptAndChildById(effectiveDeptId));
+        // 部门数据权限：按角色数据权限；未选门店=范围内全部门店合并，选了门店=该门店及下级
+        List<Long> effectiveDeptIds = DeptScopeUtils.resolveQueryDeptIds(query.getDeptId(), deptService::selectDeptAndChildById, "结佣");
+        if (effectiveDeptIds != null) {
+            if (effectiveDeptIds.isEmpty()) {
+                wrapper.eq(CommissionApplication::getId, -1L);
+            } else {
+                wrapper.in(CommissionApplication::getDeptId, effectiveDeptIds);
+            }
         }
         wrapper.orderByDesc(CommissionApplication::getCreateTime);
         var page = applicationMapper.selectPage(pageQuery.build(), wrapper);
@@ -1968,14 +1977,14 @@ public class CommissionApplicationService {
             return PageResult.build(Collections.emptyList(), 0L);
         }
 
-        // 部门数据权限：业务角色（总监/店长/经纪人）限定本部门（含下级）；财务/超管不限制
-        Long effectiveDeptId = DeptScopeUtils.enforceSelfDeptScope(query.getDeptId(), deptService::selectDeptAndChildById, "结佣");
+        // 部门数据权限：按角色数据权限；未选门店=范围内全部门店合并，选了门店=该门店及下级
+        List<Long> effectiveDeptIds = DeptScopeUtils.resolveQueryDeptIds(query.getDeptId(), deptService::selectDeptAndChildById, "结佣");
 
         // 合同汇总跨期查询（期间过滤在行侧按申请单期间做）：实收明细归属期间（rd.period）
         // 可与发起期间错位（如 6 月实收 10 月发起，申请单期间=2026-10），若按实收期间过滤
         // 会漏掉跨期发起的单据（发起成功但审批页按期间查不到，2026-10-11 修复）
         List<PerformanceContractSummaryDTO> contracts =
-            performanceQueryPort.listContractSummaries(null, effectiveDeptId, FACT_TYPE_REAL, query.getEmployeeId(), keyword);
+            performanceQueryPort.listContractSummaries(null, effectiveDeptIds, FACT_TYPE_REAL, query.getEmployeeId(), keyword);
 
         // 申请单只取候选合同/订单相关键（双列 OR 命中），分块查后按 id 倒序重排。
         // 旧实现对 pj_commission_application 全表 selectList（未选期间时把全部历史单据拉回内存），
@@ -2007,7 +2016,7 @@ public class CommissionApplicationService {
         // 晚于最后一张单的到账继续累计到该单（审批锁定不再冻结实收展示）。
         // 一次批量取全部键的逐期实收，避免逐单回表；分片结果按业务键归组（跨片重复已剔除）
         Map<String, List<PerformanceContractSummaryDTO>> receivedStatsByKey =
-            loadReceivedPeriodStats(contractKeys, query.getEmployeeId(), effectiveDeptId);
+            loadReceivedPeriodStats(contractKeys, query.getEmployeeId(), effectiveDeptIds);
         // 补收识别（2026-11-03，7.6）：补收月从归属切片中剔除，补收金额不并入任何结佣单
         ReceivedSplit split = splitReceivedBySupplement(receivedStatsByKey, contractKeys);
         // 补收行展示需要合同快照（合同号/订单号/类型/房源/签约时间），按归一业务键取一份
@@ -2066,7 +2075,7 @@ public class CommissionApplicationService {
             .collect(Collectors.toSet())) {
             Map<String, PerformanceContractSummaryDTO> byKey = new HashMap<>();
             for (PerformanceContractSummaryDTO pc : performanceQueryPort.listContractSummaries(
-                p, effectiveDeptId, FACT_TYPE_REAL, query.getEmployeeId(), keyword)) {
+                p, effectiveDeptIds, FACT_TYPE_REAL, query.getEmployeeId(), keyword)) {
                 if (StringUtils.isNotBlank(pc.getOrderNo())) {
                     byKey.putIfAbsent(pc.getOrderNo(), pc);
                 }
@@ -2106,10 +2115,10 @@ public class CommissionApplicationService {
         // 按员工或门店筛选时：新签/结佣业绩均按「本单符合筛选条件的明细」口径展示。
         // 不用申请单合同全量快照（会把同合同其他业绩人/门店金额算进来），
         // 也不用跨期合计（会把后续期间退单负数提前抵扣到本期行，同合同多张单还会重复累计）
-        List<Long> effectiveDeptIds = effectiveDeptId == null ? null : deptService.selectDeptAndChildById(effectiveDeptId);
         Map<Long, BigDecimal> scopedItemAmountMap = new HashMap<>();
         Map<Long, Long> scopedItemCountMap = new HashMap<>();
-        if (query.getEmployeeId() != null || effectiveDeptId != null) {
+        boolean noneDeptVisible = effectiveDeptIds != null && effectiveDeptIds.isEmpty();
+        if (query.getEmployeeId() != null || effectiveDeptIds != null) {
             List<Long> appIds = applications.stream()
                 .map(CommissionApplication::getId)
                 .filter(Objects::nonNull)
@@ -2121,7 +2130,8 @@ public class CommissionApplicationService {
                     .select(CommissionItem::getApplicationId, CommissionItem::getAmount)
                     .in(CommissionItem::getApplicationId, chunk)
                     .eq(query.getEmployeeId() != null, CommissionItem::getEmployeeId, query.getEmployeeId())
-                    .in(effectiveDeptId != null, CommissionItem::getDeptId, effectiveDeptIds)
+                    .in(effectiveDeptIds != null && !noneDeptVisible, CommissionItem::getDeptId, effectiveDeptIds)
+                    .eq(noneDeptVisible, CommissionItem::getId, -1L)
                     .ne(CommissionItem::getStatus, ItemStatus.REVERSED))) {
                     scopedItemCountMap.merge(item.getApplicationId(), 1L, Long::sum);
                     if (item.getAmount() != null) {
@@ -2269,7 +2279,7 @@ public class CommissionApplicationService {
                 }
                 // 按员工或门店筛选时：新签/结佣业绩同源为本单符合筛选条件的明细合计，逐行一致且汇总自然相等；
                 // 单内调整/退单行保留各自正负值，不再被跨期汇总抵消
-                if (query.getEmployeeId() != null || effectiveDeptId != null) {
+                if (query.getEmployeeId() != null || effectiveDeptIds != null) {
                     BigDecimal scopedAmt = app.getId() == null ? BigDecimal.ZERO
                         : scopedItemAmountMap.getOrDefault(app.getId(), BigDecimal.ZERO);
                     BigDecimal factor = conversionFactorPort.factorOf(factorMap, c.getBizType());
@@ -2453,12 +2463,12 @@ public class CommissionApplicationService {
         }
 
         // 部门数据权限
-        Long effectiveDeptId = DeptScopeUtils.enforceSelfDeptScope(query.getDeptId(), deptService::selectDeptAndChildById, "结佣");
+        List<Long> effectiveDeptIds = DeptScopeUtils.resolveQueryDeptIds(query.getDeptId(), deptService::selectDeptAndChildById, "结佣");
 
         // 实收审批通过的审批单行（订单维度，一行=一张审批单；展示字段取审批单快照）
         String bizType = StringUtils.trimToNull(query.getBizType());
         List<PerformanceContractSummaryDTO> contracts =
-            performanceQueryPort.listApprovedApplies(effectiveDeptId, query.getEmployeeId(), keyword, bizType,
+            performanceQueryPort.listApprovedApplies(effectiveDeptIds, query.getEmployeeId(), keyword, bizType,
                 query.getRefundFilter());
 
         // 发起候选按「事实级增量」判定（2026-10-24 定稿）：不再按合同/订单整体隐藏。
@@ -2501,7 +2511,7 @@ public class CommissionApplicationService {
 
         // 一次取全部候选键的逐期实收：发起页实收与结佣列表/详情共用同一口径（跨片重复已剔除）
         Map<String, List<PerformanceContractSummaryDTO>> receivedStatsByKey =
-            loadReceivedPeriodStats(expectKeys, query.getEmployeeId(), effectiveDeptId);
+            loadReceivedPeriodStats(expectKeys, query.getEmployeeId(), effectiveDeptIds);
         // 补收月不并入待发起行的实收（与结佣列表口径一致）
         ReceivedSplit availableSplit = splitReceivedBySupplement(receivedStatsByKey, expectKeys);
 
@@ -3387,20 +3397,69 @@ public class CommissionApplicationService {
     }
 
     public CommissionItem getItem(Long itemId) {
-        return itemMapper.selectById(itemId);
+        CommissionItem item = itemMapper.selectById(itemId);
+        if (item == null) {
+            return null;
+        }
+        PanjiaDataScopeResult scope = dataScopeService.resolve();
+        if (scope.isUnrestricted()) {
+            return item;
+        }
+        if (scope.isSelfOnly()) {
+            Long selfEmployeeId = resolveCurrentEmployeeId();
+            if (selfEmployeeId == null || !selfEmployeeId.equals(item.getEmployeeId())) {
+                throw new ServiceException("无权查看该结佣明细");
+            }
+            return item;
+        }
+        if (item.getDeptId() == null || !scope.allowedDeptIdList().contains(item.getDeptId())) {
+            throw new ServiceException("无权查看该结佣明细");
+        }
+        return item;
     }
 
     public PageResult<CommissionItem> listItems(com.panjia.commission.domain.bo.CommissionItemBo query, PageQuery pageQuery) {
+        // 数据权限完全按角色 data_scope：全部→不限；部门范围→角色部门集合；仅本人→本人
+        PanjiaDataScopeResult scope = dataScopeService.resolve();
         LambdaQueryWrapper<CommissionItem> wrapper = new LambdaQueryWrapper<>();
         wrapper.eq(StringUtils.isNotBlank(query.getPeriod()), CommissionItem::getPeriod, query.getPeriod())
             .eq(query.getEmployeeId() != null, CommissionItem::getEmployeeId, query.getEmployeeId())
-            .eq(query.getDeptId() != null, CommissionItem::getDeptId, query.getDeptId())
             .eq(StringUtils.isNotBlank(query.getStatus()), CommissionItem::getStatus,
                 ItemStatus.fromCode(query.getStatus()))
-            .eq(query.getApplicationId() != null, CommissionItem::getApplicationId, query.getApplicationId())
-            .orderByDesc(CommissionItem::getCreateTime);
+            .eq(query.getApplicationId() != null, CommissionItem::getApplicationId, query.getApplicationId());
+        if (scope.isSelfOnly()) {
+            Long selfEmployeeId = resolveCurrentEmployeeId();
+            if (selfEmployeeId == null) {
+                return PageResult.build(List.of(), 0L);
+            }
+            wrapper.eq(CommissionItem::getEmployeeId, selfEmployeeId);
+        } else {
+            List<Long> deptIds = DeptScopeUtils.resolveQueryDeptIds(
+                query.getDeptId(), deptService::selectDeptAndChildById, "结佣明细");
+            if (deptIds != null) {
+                if (deptIds.isEmpty()) {
+                    return PageResult.build(List.of(), 0L);
+                }
+                wrapper.in(CommissionItem::getDeptId, deptIds);
+            }
+        }
+        wrapper.orderByDesc(CommissionItem::getCreateTime);
         var page = itemMapper.selectPage(pageQuery.build(), wrapper);
         return PageResult.build(page.getRecords(), page.getTotal());
+    }
+
+    /** 当前登录用户对应的员工档案 ID（仅本人数据权限用） */
+    private Long resolveCurrentEmployeeId() {
+        try {
+            Long userId = LoginHelper.getUserId();
+            if (userId == null) {
+                return null;
+            }
+            com.panjia.contracts.dto.EmployeeMainDataDTO emp = employeeMainDataQueryPort.getByUserId(userId);
+            return emp == null ? null : emp.getEmployeeId();
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     public PageResult<CommissionConsumeLog> listConsumeLogs(com.panjia.commission.domain.bo.CommissionConsumeLogBo query,

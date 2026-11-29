@@ -11,6 +11,8 @@ import org.dromara.common.log.enums.BusinessType;
 import org.dromara.common.mybatis.core.page.PageQuery;
 import org.dromara.common.satoken.utils.LoginHelper;
 import org.dromara.common.web.core.BaseController;
+import com.panjia.common.datascope.PanjiaDataScopeResult;
+import com.panjia.common.datascope.PanjiaDataScopeService;
 import com.panjia.people.domain.PeopleImportBatch;
 import com.panjia.people.domain.PeopleImportIssue;
 import com.panjia.people.dto.ChangeLogVO;
@@ -70,6 +72,7 @@ public class EmployeeController extends BaseController {
     private final DeptPort deptPort;
     private final com.panjia.contracts.port.PerfSchemeQueryPort perfSchemeQueryPort;
     private final com.panjia.people.service.EmployeeExcelExporter employeeExcelExporter;
+    private final PanjiaDataScopeService dataScopeService;
 
     /**
      * 绩效方案清单（员工编辑表单指派下拉数据源；方案本体由薪酬域配置维护）。
@@ -219,6 +222,25 @@ public class EmployeeController extends BaseController {
     @GetMapping("/deptTree")
     public R<List<DeptNode>> deptTree() {
         return R.ok(deptPort.listDeptTree());
+    }
+
+    /**
+     * 当前登录用户的数据权限范围（按角色 sys_role.data_scope 解析）。
+     * <p>
+     * 前端 useDeptScope 用它裁剪门店树：unrestricted=true 时显示全部；
+     * 否则仅显示 roots/deptIds 内的部门。
+     *
+     * @return 数据权限范围
+     */
+    @GetMapping("/dataScope")
+    public R<Map<String, Object>> dataScope() {
+        PanjiaDataScopeResult scope = dataScopeService.resolve();
+        return R.ok(Map.of(
+            "unrestricted", scope.isUnrestricted(),
+            "selfOnly", scope.isSelfOnly(),
+            "roots", scope.rootList(),
+            "deptIds", scope.allowedDeptIdList() == null ? List.of() : scope.allowedDeptIdList()
+        ));
     }
 
     /**

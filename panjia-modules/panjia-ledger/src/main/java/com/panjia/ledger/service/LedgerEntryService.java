@@ -7,6 +7,7 @@ import com.panjia.ledger.dto.DeptRowDTO;
 import com.panjia.ledger.dto.LedgerEntryExcelRow;
 import com.panjia.ledger.dto.LedgerEntryVO;
 import com.panjia.ledger.dto.LedgerImportResultVO;
+import com.panjia.common.datascope.PanjiaDataScopeResult;
 import com.panjia.ledger.mapper.LedgerEntryMapper;
 import com.panjia.ledger.mapper.LedgerSubjectMapper;
 import lombok.RequiredArgsConstructor;
@@ -43,7 +44,23 @@ public class LedgerEntryService {
      * 查询某归属月生效的录入明细（生效期间与归属月相交即返回）。
      * 前端用返回的 startDate/endDate 展示实际期间。
      */
-    public List<LedgerEntryVO> list(String period, String direction, Long deptId, Long subjectId) {
+    public List<LedgerEntryVO> list(String period, String direction, Long deptId, Long subjectId,
+                                    PanjiaDataScopeResult scope) {
+        // 数据权限：全部→不限；仅本人→收支录入按部门归属、无个人归属，返回空；部门范围→强制限定在允许集合内
+        if (scope != null && scope.isSelfOnly()) {
+            return List.of();
+        }
+        Set<Long> allowedDeptIds = (scope == null || scope.isUnrestricted()) ? null : scope.getDeptIds();
+        if (allowedDeptIds != null) {
+            if (allowedDeptIds.isEmpty()) {
+                return List.of();
+            }
+            if (deptId != null && !allowedDeptIds.contains(deptId)) {
+                // 前端传入越权部门：直接返回空，防止绕过前端筛选
+                return List.of();
+            }
+        }
+
         LambdaQueryWrapper<LedgerEntry> wrapper = new LambdaQueryWrapper<>();
         if (StringUtils.isNotBlank(period)) {
             YearMonth ym = parsePeriod(period);
@@ -52,8 +69,12 @@ public class LedgerEntryService {
         }
         wrapper.eq(StringUtils.isNotBlank(direction), LedgerEntry::getDirection, direction)
             .eq(deptId != null, LedgerEntry::getDeptId, deptId)
-            .eq(subjectId != null, LedgerEntry::getSubjectId, subjectId)
-            .orderByDesc(LedgerEntry::getStartDate)
+            .eq(subjectId != null, LedgerEntry::getSubjectId, subjectId);
+        // 未指定部门时按数据权限集合过滤；指定且在权限内时上面 .eq 已限定
+        if (allowedDeptIds != null && deptId == null) {
+            wrapper.in(LedgerEntry::getDeptId, allowedDeptIds);
+        }
+        wrapper.orderByDesc(LedgerEntry::getStartDate)
             .orderByDesc(LedgerEntry::getId);
 
         List<LedgerEntry> entries = entryMapper.selectList(wrapper);

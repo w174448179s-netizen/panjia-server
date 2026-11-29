@@ -698,7 +698,9 @@ public class SalaryCalculationEngine {
             BigDecimal employerSocial = BigDecimal.ZERO;
             BigDecimal customSocialFee = emp.getSocialFee();
             boolean hasCustomSocialFee = customSocialFee != null && customSocialFee.signum() != 0;
-            if (!parttime && Boolean.TRUE.equals(emp.getSocialInsured())) {
+            // 他处已缴：个人与公司社保均为 0；其他状态的 0 仍表示未自定义并走默认算法。
+            if (!parttime && Boolean.TRUE.equals(emp.getSocialInsured())
+                && !"EXTERNAL".equals(emp.getSocialStatus())) {
                 BigDecimal baseSocial = snap.baseSocial(emp.getDeptId());
                 if (hasCustomSocialFee) {
                     socialFee = customSocialFee;

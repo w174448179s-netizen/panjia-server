@@ -2,6 +2,8 @@ package com.panjia.performance.service.impl;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.panjia.common.datascope.PanjiaDataScopeResult;
+import com.panjia.common.datascope.PanjiaDataScopeService;
 import com.panjia.common.util.DeptScopeUtils;
 import com.panjia.contracts.dto.EmployeeMainDataDTO;
 import com.panjia.contracts.dto.PerformanceFactSummaryDTO;
@@ -78,9 +80,6 @@ public class PerformanceQueryServiceImpl implements IPerformanceQueryService {
     /** 总监角色键（全量数据权限，汇总/排行不限制部门） */
     private static final String ROLE_KEY_DIRECTOR = "director";
 
-    /** 店长角色键（本门店数据权限，汇总/排行限本部门子树） */
-    private static final String ROLE_KEY_MANAGER = "manager";
-
     /** 超级管理员角色键（全量数据权限） */
     private static final String ROLE_KEY_SUPERADMIN = "superadmin";
 
@@ -108,28 +107,29 @@ public class PerformanceQueryServiceImpl implements IPerformanceQueryService {
     /** 部门子树查询（部门数据权限：校验所选部门是否在本人部门范围内） */
     private final DeptService deptService;
     private final com.panjia.contracts.port.ReceivedApplyPort receivedApplyPort;
+    /** 角色数据权限解析（完全按 sys_role.data_scope） */
+    private final PanjiaDataScopeService dataScopeService;
 
     @Override
     public PageResult<PerformanceFactVo> listFacts(PerformanceFactBo query, PageQuery pageQuery) {
-        // 数据权限与业绩汇总同口径：超管/总监→全量；店长→本部门子树；
-        // 其他（员工/经纪人/财务/人事等）→仅本人；无员工关联则无数据（防越权）
+        // 数据权限完全按角色 sys_role.data_scope：全部→不限；部门范围→按角色部门；仅本人→本人
+        PanjiaDataScopeResult scope = dataScopeService.resolve();
         Long currentEmployeeId = resolveCurrentEmployeeId();
-        Long effectiveDeptId;
+        List<Long> effectiveDeptIds;
         Long filterEmployeeId;
-        if (hasRole(ROLE_KEY_SUPERADMIN) || hasRole(ROLE_KEY_DIRECTOR)) {
-            effectiveDeptId = query.getDeptId();
-            filterEmployeeId = query.getEmployeeId();
-        } else if (hasRole(ROLE_KEY_MANAGER)) {
-            effectiveDeptId = DeptScopeUtils.enforceSelfDeptScope(query.getDeptId(), deptService::selectDeptAndChildById, "业绩明细");
-            filterEmployeeId = query.getEmployeeId();
-        } else {
-            effectiveDeptId = null;
+        if (scope.isSelfOnly()) {
+            effectiveDeptIds = null;
             filterEmployeeId = currentEmployeeId;
             if (filterEmployeeId == null) {
                 return new PageResult<>(List.of(), 0);
             }
+        } else {
+            // 未选门店=角色数据权限内全部门店合并；选了门店=该门店及其下级
+            effectiveDeptIds = DeptScopeUtils.resolveQueryDeptIds(
+                query.getDeptId(), deptService::selectDeptAndChildById, "业绩明细");
+            filterEmployeeId = query.getEmployeeId();
         }
-        LambdaQueryWrapper<PerformanceFact> wrapper = buildQueryWrapper(query, filterEmployeeId, effectiveDeptId);
+        LambdaQueryWrapper<PerformanceFact> wrapper = buildQueryWrapper(query, filterEmployeeId, effectiveDeptIds);
         wrapper.orderByDesc(PerformanceFact::getCreateTime);
 
         Page<PerformanceFact> page = factMapper.selectPage(pageQuery.build(), wrapper);
@@ -204,7 +204,8 @@ public class PerformanceQueryServiceImpl implements IPerformanceQueryService {
     public PerformanceManagePageVo<PerformanceManageContractVo> pageManageByContract(PerformanceManageContractBo query, PageQuery pageQuery) {
         String period = query.getPeriod();
         String factType = query.getFactType();
-        Long deptId = query.getDeptId();
+        List<Long> deptIds = query.getDeptId() == null ? null
+            : deptService.selectDeptAndChildById(query.getDeptId());
         Long employeeId = query.getEmployeeId();
         String bizType = query.getBizType();
         String keyword = query.getKeyword();
@@ -224,13 +225,27 @@ public class PerformanceQueryServiceImpl implements IPerformanceQueryService {
         }
         int page = Math.max(pageNum, 1);
         int size = Math.min(Math.max(pageSize, 1), 200);
-        Long selfEmployeeId = resolveSelfEmployeeId();
-        // §3.6 数据级行级权限：店长/总监仅本部门（含下级）。未传 deptId 时强制设为登录用户的 dept_id
-        if (selfEmployeeId == null) {
-            deptId = DeptScopeUtils.enforceSelfDeptScope(deptId, deptService::selectDeptAndChildById, "业绩");
+        // §3.6 数据级行级权限：完全按角色 data_scope。
+        // 仅本人→按本人 employeeId 过滤；部门范围→角色部门集合（未选门店=合并，选了=该门店及下级）。
+        PanjiaDataScopeResult scope = dataScopeService.resolve();
+        Long selfEmployeeId = null;
+        if (scope.isSelfOnly()) {
+            selfEmployeeId = resolveCurrentEmployeeId();
+            deptIds = null;
+            if (selfEmployeeId == null) {
+                vo.setTotal(0);
+                vo.setRows(List.of());
+                PerformanceManagePageVo.Summary empty = new PerformanceManagePageVo.Summary();
+                empty.setTotalAmount(BigDecimal.ZERO);
+                vo.setSummary(empty);
+                return vo;
+            }
+        } else {
+            deptIds = DeptScopeUtils.resolveQueryDeptIds(
+                query.getDeptId(), deptService::selectDeptAndChildById, "业绩");
         }
 
-        long total = factMapper.countManageContracts(period, factType, deptId, employeeId, bizType, kw, factStatus,
+        long total = factMapper.countManageContracts(period, factType, deptIds, employeeId, bizType, kw, factStatus,
             query.getRefundFilter(), selfEmployeeId);
         vo.setTotal(total);
 
@@ -238,7 +253,7 @@ public class PerformanceQueryServiceImpl implements IPerformanceQueryService {
         if (total > 0) {
             long offset = (long) (page - 1) * size;
             contracts = factMapper.selectManagePageContracts(
-                period, factType, deptId, employeeId, bizType, kw, factStatus, query.getRefundFilter(), selfEmployeeId, offset, size);
+                period, factType, deptIds, employeeId, bizType, kw, factStatus, query.getRefundFilter(), selfEmployeeId, offset, size);
             fillContractOriginalAmount(contracts, period, factType);
             fillContractPendingAdjust(contracts, period, factType);
             fillContractConversion(contracts);
@@ -249,7 +264,7 @@ public class PerformanceQueryServiceImpl implements IPerformanceQueryService {
 
         // 全局汇总 + 按业务类型分组一次取回（GROUPING SETS 单条 SQL，只扫一遍事实表）
         List<Map<String, Object>> summaryGroups = factMapper.selectManageSummaryWithGroups(
-            period, factType, deptId, employeeId, bizType, kw, factStatus, query.getRefundFilter(), selfEmployeeId);
+            period, factType, deptIds, employeeId, bizType, kw, factStatus, query.getRefundFilter(), selfEmployeeId);
         Map<String, Object> stat = summaryGroups.stream()
             .filter(g -> toLong(g.get("isTotal")) == 1L)
             .findFirst()
@@ -330,11 +345,30 @@ public class PerformanceQueryServiceImpl implements IPerformanceQueryService {
      */
     private void assertManageDetailInScope(List<PerformanceManageVo> rows) {
         try {
-            Long selfEmployeeId = resolveSelfEmployeeId();
-            if (selfEmployeeId == null) {
+            PanjiaDataScopeResult scope = dataScopeService.resolve();
+            if (scope.isUnrestricted()) {
                 return;
             }
-            boolean hit = rows.stream().anyMatch(r -> selfEmployeeId.equals(r.getEmployeeId()));
+            if (scope.isSelfOnly()) {
+                Long selfEmployeeId = resolveCurrentEmployeeId();
+                boolean hit = selfEmployeeId != null
+                    && rows.stream().anyMatch(r -> selfEmployeeId.equals(r.getEmployeeId()));
+                if (!hit) {
+                    throw new ServiceException("无权查看该合同业绩明细");
+                }
+                return;
+            }
+            List<Long> scopeDeptIds = scope.allowedDeptIdList();
+            Set<String> codes = rows.stream()
+                .map(PerformanceManageVo::getEmployeeCode)
+                .filter(StringUtils::isNotBlank)
+                .collect(Collectors.toSet());
+            Map<String, EmployeeMainDataDTO> mainMap = codes.isEmpty()
+                ? Map.of() : employeeMainDataQueryPort.listByCodes(codes);
+            boolean hit = !scopeDeptIds.isEmpty() && mainMap.values().stream()
+                .map(EmployeeMainDataDTO::getDeptId)
+                .filter(Objects::nonNull)
+                .anyMatch(scopeDeptIds::contains);
             if (!hit) {
                 throw new ServiceException("无权查看该合同业绩明细");
             }
@@ -393,14 +427,20 @@ public class PerformanceQueryServiceImpl implements IPerformanceQueryService {
     /**
      * 构建查询条件。
      */
-    private LambdaQueryWrapper<PerformanceFact> buildQueryWrapper(PerformanceFactBo query, Long employeeId, Long deptId) {
+    private LambdaQueryWrapper<PerformanceFact> buildQueryWrapper(PerformanceFactBo query, Long employeeId, List<Long> deptIds) {
         LambdaQueryWrapper<PerformanceFact> wrapper = new LambdaQueryWrapper<>();
         wrapper.eq(StringUtils.isNotBlank(query.getPeriod()),
             PerformanceFact::getPeriod, query.getPeriod());
         wrapper.eq(StringUtils.isNotBlank(query.getFactType()),
             PerformanceFact::getFactType, FactType.fromCode(query.getFactType()));
         wrapper.eq(employeeId != null, PerformanceFact::getEmployeeId, employeeId);
-        wrapper.eq(deptId != null, PerformanceFact::getDeptId, deptId);
+        if (deptIds != null) {
+            if (deptIds.isEmpty()) {
+                wrapper.eq(PerformanceFact::getId, -1L);
+            } else {
+                wrapper.in(PerformanceFact::getDeptId, deptIds);
+            }
+        }
         wrapper.eq(StringUtils.isNotBlank(query.getBizType()),
             PerformanceFact::getBizType, query.getBizType());
         wrapper.eq(StringUtils.isNotBlank(query.getFactStatus()),
@@ -452,20 +492,28 @@ public class PerformanceQueryServiceImpl implements IPerformanceQueryService {
         int pageSize = pageQuery.getPageSize() == null || pageQuery.getPageSize() < 1 ? 20 : pageQuery.getPageSize();
         long offset = (long) (pageNum - 1) * pageSize;
 
-        // 数据权限：经纪人仅本人参与的合同；店长/总监/人事强制本部门（含下级），越权指定他部门直接拒绝
-        Long selfEmployeeId = resolveSelfEmployeeId();
-        Long effectiveDeptId = deptId;
-        if (selfEmployeeId == null) {
-            effectiveDeptId = DeptScopeUtils.enforceSelfDeptScope(deptId, deptService::selectDeptAndChildById, "业绩");
+        // 数据权限：完全按角色 data_scope。仅本人→本人；部门范围→角色部门集合，越权指定他部门直接拒绝
+        PanjiaDataScopeResult scope = dataScopeService.resolve();
+        Long selfEmployeeId = null;
+        List<Long> effectiveDeptIds;
+        if (scope.isSelfOnly()) {
+            selfEmployeeId = resolveCurrentEmployeeId();
+            effectiveDeptIds = null;
+            if (selfEmployeeId == null) {
+                return new PageResult<>(List.of(), 0);
+            }
+        } else {
+            // 未选门店=角色数据权限内全部门店合并；选了门店=该门店及其下级
+            effectiveDeptIds = DeptScopeUtils.resolveQueryDeptIds(deptId, deptService::selectDeptAndChildById, "业绩");
         }
-        // 员工筛选：经纪人强制本人；其他角色所传 employeeId 必须落在本人部门数据权限内
-        Long filterEmployeeId = resolveSearchEmployeeId(selfEmployeeId, employeeId, effectiveDeptId);
+        // 员工筛选：仅本人强制本人；其他角色所传 employeeId 必须落在数据权限部门范围内
+        Long filterEmployeeId = resolveSearchEmployeeId(selfEmployeeId, employeeId, effectiveDeptIds);
 
-        long total = factMapper.countFactSearchByContract(period, effectiveDeptId,
+        long total = factMapper.countFactSearchByContract(period, effectiveDeptIds,
             StringUtils.trimToNull(bizType), keyword, filterEmployeeId, query.getSettled(), query.getRefundFilter());
         List<PerformanceFactSearchVo> rows = total == 0
             ? List.of()
-            : factMapper.selectFactSearchByContract(period, effectiveDeptId,
+            : factMapper.selectFactSearchByContract(period, effectiveDeptIds,
                 StringUtils.trimToNull(bizType), keyword, filterEmployeeId, query.getSettled(), query.getRefundFilter(),
                 offset, pageSize);
         fillSearchConversion(rows);
@@ -480,7 +528,7 @@ public class PerformanceQueryServiceImpl implements IPerformanceQueryService {
         PageResult<PerformanceFactSearchVo> result = new PageResult<>(rows, total);
         // 汇总条：三个指标各按自身归属月统计（新签月/实收月/结佣月），跨页全量；
         // 与列表行（合同全周期）口径不同，故合同数直接取列表 total
-        result.setSummary(buildSearchSummary(period, effectiveDeptId, bizType, keyword, filterEmployeeId,
+        result.setSummary(buildSearchSummary(period, effectiveDeptIds, bizType, keyword, filterEmployeeId,
             query.getSettled(), query.getRefundFilter(), seeReal, total));
         return result;
     }
@@ -491,10 +539,10 @@ public class PerformanceQueryServiceImpl implements IPerformanceQueryService {
      * 与列表行（合同全周期）不同源，故合同数直接取列表 total 传入。
      * 无实收查看权限时不返回实收汇总（与行数据置空一致）。
      */
-    private Map<String, Object> buildSearchSummary(String period, Long deptId, String bizType, String keyword,
+    private Map<String, Object> buildSearchSummary(String period, List<Long> deptIds, String bizType, String keyword,
                                                    Long employeeId, Boolean settled, String refundFilter,
                                                    boolean seeReal, long contractCount) {
-        List<Map<String, Object>> groups = factMapper.selectFactSearchSummary(period, deptId,
+        List<Map<String, Object>> groups = factMapper.selectFactSearchSummary(period, deptIds,
             StringUtils.trimToNull(bizType), keyword, employeeId, settled, refundFilter);
         Map<String, BigDecimal> factorMap = conversionFactorPort.factorsOf(groups.stream()
             .map(g -> (String) g.get("bizType"))
@@ -534,13 +582,20 @@ public class PerformanceQueryServiceImpl implements IPerformanceQueryService {
         Long deptId = query.getDeptId();
         Long employeeId = query.getEmployeeId();
         // 与 searchByContract 完全相同的数据权限口径，保证下拉选项即当前用户可见的类型
-        Long selfEmployeeId = resolveSelfEmployeeId();
-        Long effectiveDeptId = deptId;
-        if (selfEmployeeId == null) {
-            effectiveDeptId = DeptScopeUtils.enforceSelfDeptScope(deptId, deptService::selectDeptAndChildById, "业绩");
+        PanjiaDataScopeResult scope = dataScopeService.resolve();
+        Long selfEmployeeId = null;
+        List<Long> effectiveDeptIds;
+        if (scope.isSelfOnly()) {
+            selfEmployeeId = resolveCurrentEmployeeId();
+            effectiveDeptIds = null;
+            if (selfEmployeeId == null) {
+                return List.of();
+            }
+        } else {
+            effectiveDeptIds = DeptScopeUtils.resolveQueryDeptIds(deptId, deptService::selectDeptAndChildById, "业绩");
         }
-        Long filterEmployeeId = resolveSearchEmployeeId(selfEmployeeId, employeeId, effectiveDeptId);
-        return factMapper.selectSearchBizTypes(StringUtils.trimToNull(period), effectiveDeptId, filterEmployeeId);
+        Long filterEmployeeId = resolveSearchEmployeeId(selfEmployeeId, employeeId, effectiveDeptIds);
+        return factMapper.selectSearchBizTypes(StringUtils.trimToNull(period), effectiveDeptIds, filterEmployeeId);
     }
 
     @Override
@@ -551,23 +606,23 @@ public class PerformanceQueryServiceImpl implements IPerformanceQueryService {
         if (kw == null) {
             return List.of();
         }
-        Long selfEmployeeId = resolveSelfEmployeeId();
-        if (selfEmployeeId != null) {
-            // 经纪人只能选择本人，关键字不匹配本人时返回空（前端同时隐藏选择框，此处为后端兜底）
+        if (dataScopeService.resolve().isSelfOnly()) {
+            // 仅本人数据权限：只能选择本人，关键字不匹配本人时返回空（前端同时隐藏选择框，此处为后端兜底）
+            Long selfEmployeeId = resolveCurrentEmployeeId();
+            if (selfEmployeeId == null) {
+                return List.of();
+            }
             EmployeeMainDataDTO self = employeeMainDataQueryPort.getByEmployeeId(selfEmployeeId);
             if (self == null || !matchesEmployeeKeyword(self, kw)) {
                 return List.of();
             }
             return List.of(self);
         }
-        // 与列表查询同一口径：越权指定他部门直接拒绝；超管/无归属部门系统账号 effectiveDeptId=null 不限制
-        Long effectiveDeptId = DeptScopeUtils.enforceSelfDeptScope(deptId, deptService::selectDeptAndChildById, "业绩");
-        Collection<Long> deptIds = null;
-        if (effectiveDeptId != null) {
-            deptIds = deptService.selectDeptAndChildById(effectiveDeptId);
-            if (deptIds == null || deptIds.isEmpty()) {
-                return List.of();
-            }
+        // 与列表查询同一口径：越权指定他部门直接拒绝；超管/无归属部门系统账号为 null 不限制
+        List<Long> deptIds = DeptScopeUtils.resolveQueryDeptIds(
+            deptId, deptService::selectDeptAndChildById, "业绩");
+        if (deptIds != null && deptIds.isEmpty()) {
+            return List.of();
         }
         return employeeMainDataQueryPort.searchOptions(kw, deptIds, EMPLOYEE_OPTION_LIMIT);
     }
@@ -576,12 +631,12 @@ public class PerformanceQueryServiceImpl implements IPerformanceQueryService {
      * 解析业绩查询实际生效的员工筛选 ID。
      * <ul>
      *   <li>经纪人：强制本人，外部传入的 employeeId 一律忽略；</li>
-     *   <li>其他角色：传入 employeeId 时校验该员工当前归属部门在本部门（含下级）子树内，否则拒绝；</li>
-     *   <li>超管/无归属部门系统账号（effectiveDeptId=null）：不限制，直接使用传入值。</li>
+     *   <li>其他角色：传入 employeeId 时校验该员工当前归属部门在数据权限部门集合内，否则拒绝；</li>
+     *   <li>不限制（scopeDeptIds=null）：直接使用传入值。</li>
      * </ul>
      * 传入非法 employeeId（员工不存在）同样拒绝，避免被探测。
      */
-    private Long resolveSearchEmployeeId(Long selfEmployeeId, Long requestedEmployeeId, Long effectiveDeptId) {
+    private Long resolveSearchEmployeeId(Long selfEmployeeId, Long requestedEmployeeId, List<Long> scopeDeptIds) {
         if (selfEmployeeId != null) {
             return selfEmployeeId;
         }
@@ -592,10 +647,8 @@ public class PerformanceQueryServiceImpl implements IPerformanceQueryService {
         if (employee == null) {
             throw new ServiceException("所选员工不存在");
         }
-        if (effectiveDeptId != null) {
-            List<Long> scopeDeptIds = deptService.selectDeptAndChildById(effectiveDeptId);
-            if (employee.getDeptId() == null || scopeDeptIds == null
-                || !scopeDeptIds.contains(employee.getDeptId())) {
+        if (scopeDeptIds != null) {
+            if (employee.getDeptId() == null || !scopeDeptIds.contains(employee.getDeptId())) {
                 throw new ServiceException("无权查询该员工的业绩");
             }
         }
@@ -712,32 +765,29 @@ public class PerformanceQueryServiceImpl implements IPerformanceQueryService {
         int pageSize = pageQuery.getPageSize() == null || pageQuery.getPageSize() < 1 ? 20 : pageQuery.getPageSize();
         long offset = (long) (pageNum - 1) * pageSize;
 
-        // 数据权限：超管/总监→全量；店长→本门店子树；其他（员工/经纪人/财务/人事）→仅本人
+        // 数据权限完全按角色 sys_role.data_scope：全部→不限；部门范围→按角色部门；仅本人→本人
+        PanjiaDataScopeResult scope = dataScopeService.resolve();
         Long currentEmployeeId = resolveCurrentEmployeeId();
-        Long effectiveDeptId;
+        List<Long> effectiveDeptIds;
         Long filterEmployeeId;
-        if (hasRole(ROLE_KEY_SUPERADMIN) || hasRole(ROLE_KEY_DIRECTOR)) {
-            // 超管/总监：全量数据权限
-            effectiveDeptId = query.getDeptId();
-            filterEmployeeId = query.getEmployeeId();
-        } else if (hasRole(ROLE_KEY_MANAGER)) {
-            // 店长：本门店（含下级子部门）
-            effectiveDeptId = DeptScopeUtils.enforceSelfDeptScope(query.getDeptId(), deptService::selectDeptAndChildById, "业绩汇总");
-            filterEmployeeId = query.getEmployeeId();
-        } else {
-            // 员工/经纪人/财务/人事等：仅本人；无员工关联则无数据（防越权）
-            effectiveDeptId = null;
+        if (scope.isSelfOnly()) {
+            effectiveDeptIds = null;
             filterEmployeeId = currentEmployeeId;
             if (filterEmployeeId == null) {
                 return new PageResult<>(List.of(), 0);
             }
+        } else {
+            // 未选门店=角色数据权限内全部门店合并；选了门店=该门店及其下级
+            effectiveDeptIds = DeptScopeUtils.resolveQueryDeptIds(
+                query.getDeptId(), deptService::selectDeptAndChildById, "业绩汇总");
+            filterEmployeeId = query.getEmployeeId();
         }
 
         String bizType = StringUtils.trimToNull(query.getBizType());
-        long total = factMapper.countSummary(periodType, year, query.getQuarter(), effectiveDeptId, filterEmployeeId, bizType);
+        long total = factMapper.countSummary(periodType, year, query.getQuarter(), effectiveDeptIds, filterEmployeeId, bizType);
         List<PerformanceSummaryVo> rows = total == 0
             ? List.of()
-            : factMapper.selectSummaryPage(periodType, year, query.getQuarter(), effectiveDeptId, filterEmployeeId, bizType, offset, pageSize);
+            : factMapper.selectSummaryPage(periodType, year, query.getQuarter(), effectiveDeptIds, filterEmployeeId, bizType, offset, pageSize);
         return new PageResult<>(rows, total);
     }
 
@@ -759,17 +809,19 @@ public class PerformanceQueryServiceImpl implements IPerformanceQueryService {
         int pageSize = pageQuery.getPageSize() == null || pageQuery.getPageSize() < 1 ? 20 : pageQuery.getPageSize();
         long offset = (long) (pageNum - 1) * pageSize;
 
-        Long effectiveDeptId = query.getDeptId();
+        // 排行榜为筛选（非权限裁剪）：选了门店即该门店及下级合并
+        List<Long> effectiveDeptIds = query.getDeptId() == null ? null
+            : deptService.selectDeptAndChildById(query.getDeptId());
         Long filterEmployeeId = null;
 
         String bizType = StringUtils.trimToNull(query.getBizType());
         // 月份仅在「按月」维度生效，防止其他维度误带月份参数；范围非法（非 1-12）忽略
         Integer month = "MONTH".equals(periodType) && query.getMonth() != null
             && query.getMonth() >= 1 && query.getMonth() <= 12 ? query.getMonth() : null;
-        long total = factMapper.countRank(year, query.getQuarter(), month, effectiveDeptId, bizType, filterEmployeeId);
+        long total = factMapper.countRank(year, query.getQuarter(), month, effectiveDeptIds, bizType, filterEmployeeId);
         List<PerformanceRankVo> rows = total == 0
             ? List.of()
-            : factMapper.selectRankPage(year, query.getQuarter(), month, effectiveDeptId, bizType, filterEmployeeId, offset, pageSize);
+            : factMapper.selectRankPage(year, query.getQuarter(), month, effectiveDeptIds, bizType, filterEmployeeId, offset, pageSize);
         // rank 按当前页序号填充（跨页连续排名 = offset + 行号）
         long seq = offset + 1;
         for (PerformanceRankVo row : rows) {
@@ -969,24 +1021,22 @@ public class PerformanceQueryServiceImpl implements IPerformanceQueryService {
      */
     private void assertSearchDetailInScope(List<PerformanceSearchDetailVo> rows) {
         try {
-            Long selfEmployeeId = resolveSelfEmployeeId();
-            if (selfEmployeeId != null) {
-                boolean hit = rows.stream().anyMatch(r -> selfEmployeeId.equals(r.getEmployeeId()));
+            PanjiaDataScopeResult scope = dataScopeService.resolve();
+            if (scope.isUnrestricted()) {
+                return;
+            }
+            if (scope.isSelfOnly()) {
+                Long selfEmployeeId = resolveCurrentEmployeeId();
+                boolean hit = selfEmployeeId != null
+                    && rows.stream().anyMatch(r -> selfEmployeeId.equals(r.getEmployeeId()));
                 if (!hit) {
                     throw new ServiceException("无权查看该合同业绩明细");
                 }
                 return;
             }
-            var loginUser = LoginHelper.getLoginUser();
-            if (loginUser == null) {
-                return;
-            }
-            // 所有登录用户（超管除外）：明细行 deptId 须落在本部门（含下级）子树内
-            List<Long> scopeDeptIds = DeptScopeUtils.selfDeptSubtree(deptService::selectDeptAndChildById);
-            if (scopeDeptIds == null) {
-                return;
-            }
-            boolean hit = rows.stream()
+            // 部门范围：明细行 deptId 须落在角色数据权限部门集合内
+            List<Long> scopeDeptIds = scope.allowedDeptIdList();
+            boolean hit = !scopeDeptIds.isEmpty() && rows.stream()
                 .map(PerformanceSearchDetailVo::getDeptId)
                 .filter(Objects::nonNull)
                 .anyMatch(scopeDeptIds::contains);

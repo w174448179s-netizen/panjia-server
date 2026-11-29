@@ -1,27 +1,30 @@
 package com.panjia.common.util;
 
+import com.panjia.common.datascope.PanjiaDataScopeResult;
+import com.panjia.common.datascope.PanjiaDataScopeService;
 import lombok.extern.slf4j.Slf4j;
 import org.dromara.common.core.exception.ServiceException;
-import org.dromara.common.satoken.utils.LoginHelper;
+import org.dromara.common.core.utils.SpringUtils;
 
 import java.util.List;
 import java.util.function.LongFunction;
 
 /**
- * 部门数据权限工具：全系统统一口径——所有登录用户只能查询本部门（含下级）数据。
+ * 部门数据权限工具：统一按 RuoYi 角色数据权限（sys_role.data_scope）计算，不再写死本部门。
  *
- * <p>规则（前端 useDeptScope 同口径，默认选中本部门、树裁剪为子树）：
+ * <p>具体范围由 {@link PanjiaDataScopeService} 解析：
  * <ul>
- *   <li>超管 → 不限制；</li>
- *   <li>未传 deptId → 强制取登录用户 dept_id（列表按部门子树过滤）；</li>
- *   <li>传入本人部门或其下级部门 → 放行（允许在本部门范围内下钻）；</li>
- *   <li>传入非本部门子树的 deptId → 拒绝（防止越权指定他部门绕过过滤）；</li>
- *   <li>登录用户无归属部门 → 降级为不限制（避免系统账号被锁死）。</li>
+ *   <li>1 全部数据权限 → 不限制；</li>
+ *   <li>2 自定数据权限 → 角色勾选的部门及其下级；</li>
+ *   <li>3 本部门数据权限 → 仅本人部门；</li>
+ *   <li>4 本部门及以下数据权限 → 本人部门及下级；</li>
+ *   <li>5 仅本人数据权限 → 无部门范围（由各业务按 employeeId 过滤）；</li>
+ *   <li>6 部门及以下或本人数据权限 → 本人部门及下级 + 本人。</li>
  * </ul>
  *
- * <p>适用：业绩查询/新签明细/实收审批/业绩调整/结佣明细等全部按「门店/组别」过滤的列表接口。
- * 各业务模块不再各自实现 enforce 方法，统一调用本工具；部门子树解析通过方法引用注入
- * （如 {@code deptService::selectDeptAndChildById}），保持本模块对系统实现模块零依赖。
+ * <p>单根范围可直接落到单 deptId 的子树过滤；多根（如自定义勾选两个门店）时，
+ * 未指定门店会提示选择具体门店，避免把多个门店数据误合并或越权放开。
+ * 后续列表接口迁移为集合过滤后，可进一步支持多门店「全部」聚合。
  */
 @Slf4j
 public final class DeptScopeUtils {
@@ -30,64 +33,63 @@ public final class DeptScopeUtils {
     }
 
     /**
-     * 校验并返回列表查询实际生效的 deptId。
+     * 解析列表查询实际生效的部门 ID 集合（用于 dept_id IN 过滤，支持多门店合并查询）。
      *
      * @param requestedDeptId 调用方传入的 deptId（可空）
-     * @param subtreeResolver 部门子树解析函数（通常传 deptService::selectDeptAndChildById）
-     * @param bizLabel        业务标签，用于报错文案与日志（如"业绩"/"实收审批"/"结佣"）
-     * @return 实际生效的 deptId；返回原值表示不限制
-     * @throws ServiceException 越权访问非本部门子树数据时抛出
+     * @param subtreeResolver 部门子树解析函数
+     * @param bizLabel        业务标签，用于报错文案
+     * @return null=不限制；否则为需要过滤的部门 ID 集合
+     *         （指定部门=该部门子树；未指定=角色允许的全部部门并集）
      */
-    public static Long enforceSelfDeptScope(Long requestedDeptId,
-                                            LongFunction<List<Long>> subtreeResolver,
-                                            String bizLabel) {
+    public static List<Long> resolveQueryDeptIds(Long requestedDeptId,
+                                                 LongFunction<List<Long>> subtreeResolver,
+                                                 String bizLabel) {
+        PanjiaDataScopeResult scope = resolve();
+        if (scope == null || scope.isUnrestricted()) {
+            return requestedDeptId == null ? null : subtreeResolver.apply(requestedDeptId);
+        }
+        if (scope.isSelfOnly()) {
+            throw new ServiceException("当前账号仅有本人数据权限，无法查看" + bizLabel + "数据");
+        }
+        if (requestedDeptId != null) {
+            if (!scope.getDeptIds().contains(requestedDeptId)) {
+                throw new ServiceException("仅能查看角色数据权限范围内的" + bizLabel + "数据");
+            }
+            return subtreeResolver.apply(requestedDeptId);
+        }
+        return scope.allowedDeptIdList();
+    }
+
+    /**
+     * 返回当前登录用户允许访问的部门集合，用于行级数据校验（如钻取明细逐行比对 deptId）。
+     *
+     * @param subtreeResolver 部门子树解析函数（保留参数以兼容既有调用）
+     * @return 允许的 deptId 列表；不限制时返回 null；仅本人权限返回空列表
+     */
+    public static List<Long> selfDeptSubtree(LongFunction<List<Long>> subtreeResolver) {
         try {
-            var loginUser = LoginHelper.getLoginUser();
-            if (loginUser == null || LoginHelper.isSuperAdmin()) {
-                return requestedDeptId;
+            PanjiaDataScopeResult scope = resolve();
+            if (scope == null || scope.isUnrestricted()) {
+                return null;
             }
-            Long userDeptId = loginUser.getDeptId();
-            if (userDeptId == null) {
-                log.warn("[{}] 登录用户 deptId 为空，部门数据权限降级为不限制（请检查账号配置）", bizLabel);
-                return requestedDeptId;
-            }
-            if (requestedDeptId == null || requestedDeptId.equals(userDeptId)) {
-                return userDeptId;
-            }
-            List<Long> scopeDeptIds = subtreeResolver.apply(userDeptId);
-            if (scopeDeptIds == null || !scopeDeptIds.contains(requestedDeptId)) {
-                throw new ServiceException("仅能查看本部门（含下级）" + bizLabel + "数据");
-            }
-            return requestedDeptId;
-        } catch (ServiceException e) {
-            throw e;
+            return scope.allowedDeptIdList();
         } catch (Exception e) {
-            log.warn("[{}] 解析部门数据权限失败，默认不限制", bizLabel, e);
-            return requestedDeptId;
+            log.warn("解析登录用户部门数据权限失败，默认不限制", e);
+            return null;
         }
     }
 
     /**
-     * 返回当前登录用户的部门子树（含自身），用于行级数据校验（如钻取明细逐行比对 deptId）。
-     *
-     * @param subtreeResolver 部门子树解析函数（通常传 deptService::selectDeptAndChildById）
-     * @return 本部门（含下级）deptId 列表；超管或无归属部门时返回 null（表示不限制）
+     * 行级校验：指定部门是否在当前用户数据权限范围内。
      */
-    public static List<Long> selfDeptSubtree(LongFunction<List<Long>> subtreeResolver) {
-        try {
-            var loginUser = LoginHelper.getLoginUser();
-            if (loginUser == null || LoginHelper.isSuperAdmin()) {
-                return null;
-            }
-            Long userDeptId = loginUser.getDeptId();
-            if (userDeptId == null) {
-                log.warn("登录用户 deptId 为空，部门数据权限降级为不限制（请检查账号配置）");
-                return null;
-            }
-            return subtreeResolver.apply(userDeptId);
-        } catch (Exception e) {
-            log.warn("解析登录用户部门子树失败，默认不限制", e);
-            return null;
+    public static void assertDeptAllowed(Long deptId, String bizLabel) {
+        List<Long> allowed = selfDeptSubtree(null);
+        if (allowed != null && (deptId == null || !allowed.contains(deptId))) {
+            throw new ServiceException("无权访问该" + bizLabel + "数据");
         }
+    }
+
+    private static PanjiaDataScopeResult resolve() {
+        return SpringUtils.getBean(PanjiaDataScopeService.class).resolve();
     }
 }

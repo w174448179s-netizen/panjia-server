@@ -19,8 +19,11 @@ public final class PeopleFactFields {
     /** 员工状态（ACTIVE/PARTTIME/LEFT/PENDING） */
     public static final String STATUS = "STATUS";
 
-    /** 是否缴社保（true/false） */
+    /** 是否缴社保（true/false，由 SOCIAL_STATUS 派生） */
     public static final String SOCIAL = "SOCIAL";
+
+    /** 社保状态（COMPANY/EXTERNAL/NONE） */
+    public static final String SOCIAL_STATUS = "SOCIAL_STATUS";
 
     /** 是否缴公积金（true/false） */
     public static final String HOUSING = "HOUSING";
@@ -38,10 +41,10 @@ public final class PeopleFactFields {
     public static final String MENTOR = "MENTOR";
 
     /**
-     * 8 类事实固定顺序（快照 Map 遍历/展示用）。
+     * 9 类事实固定顺序（快照 Map 遍历/展示用）。
      */
     public static final List<String> FACT_TYPES = List.of(
-        LEVEL, STATUS, SOCIAL, HOUSING, COMMERCIAL, DORMITORY, PARTTIME, MENTOR
+        LEVEL, STATUS, SOCIAL, SOCIAL_STATUS, HOUSING, COMMERCIAL, DORMITORY, PARTTIME, MENTOR
     );
 
     private PeopleFactFields() {

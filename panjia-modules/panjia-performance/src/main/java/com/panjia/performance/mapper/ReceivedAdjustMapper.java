@@ -102,15 +102,15 @@ public interface ReceivedAdjustMapper extends BaseMapperPlus<ReceivedAdjust, Rec
         WHERE biz_type IS NOT NULL AND biz_type &lt;&gt; ''
           <if test="period != null and period != ''">AND period = #{period}</if>
           <if test="employeeId != null">AND employee_id = #{employeeId}</if>
-          <if test="deptId != null">
-            AND (dept_id = #{deptId}
-                 OR dept_id IN (SELECT sd.dept_id FROM sys_dept sd
-                                WHERE sd.ancestors LIKE CONCAT('%', #{deptId}, '%')))
+          <if test="deptIds != null and deptIds.size() > 0">
+            AND dept_id IN
+            <foreach collection="deptIds" item="scopeDeptId" open="(" separator="," close=")">#{scopeDeptId}</foreach>
           </if>
+          <if test="deptIds != null and deptIds.size() == 0">AND 1 = 0</if>
         ORDER BY biz_type
         </script>
         """)
     List<String> selectDistinctBizTypes(@Param("period") String period,
-                                        @Param("deptId") Long deptId,
+                                        @Param("deptIds") java.util.Collection<Long> deptIds,
                                         @Param("employeeId") Long employeeId);
 }

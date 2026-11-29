@@ -294,7 +294,8 @@ public interface LedgerEntryMapper extends BaseMapperPlus<LedgerEntry, LedgerEnt
      * 社保费用按部门汇总（支出）：薪酬配置 DEPT 政策 baseSocial（门店社保基数）× 该部门已配置缴社保的在职/兼职人数；
      * 另加有管辖店组的管理层（总监/店长等，按工资表 director_store_items 判定）社保分摊——
      * 其所属部门配置的社保基数 baseSocial ÷ 管辖店组数，逐店组计入（与个人社保缴纳计算无关）。
-     * <p>人数仅统计当日最新 SOCIAL 事实为 true 的员工（非全员）；员工部门优先取归属月首日生效的 DEPT 事实，缺失时回退员工当前部门。</p>
+     * <p>普通员工及管理层分摊均仅统计当日最新 SOCIAL_STATUS=COMPANY（本公司缴纳）的员工；
+     * 员工部门优先取归属月首日生效的 DEPT 事实，缺失时回退员工当前部门。</p>
      */
     @Select("""
         WITH employee_dept AS (
@@ -314,14 +315,14 @@ public interface LedgerEntryMapper extends BaseMapperPlus<LedgerEntry, LedgerEnt
                 SELECT f.value
                 FROM pj_people_salary_fact f
                 WHERE f.employee_id = e.employee_id
-                  AND f.fact_type = 'SOCIAL'
+                  AND f.fact_type = 'SOCIAL_STATUS'
                   AND f.effective_date <= #{refDate}
                   AND (f.expire_date IS NULL OR #{refDate} < f.expire_date)
                 ORDER BY f.effective_date DESC, f.create_time DESC
                 LIMIT 1
-            ) sf ON TRUE
+            ) ssf ON TRUE
             WHERE e.status IN ('ACTIVE', 'PARTTIME')
-              AND sf.value = 'true'
+              AND ssf.value = 'COMPANY'
               AND NOT EXISTS (
                   SELECT 1
                   FROM pj_payroll_detail d2
@@ -363,6 +364,15 @@ public interface LedgerEntryMapper extends BaseMapperPlus<LedgerEntry, LedgerEnt
               AND d.director_store_items LIKE '[%'
               AND jsonb_array_length(d.director_store_items::jsonb) > 0
               AND dp.standard > 0
+              AND EXISTS (
+                  SELECT 1
+                  FROM pj_people_salary_fact ssf
+                  WHERE ssf.employee_id = d.employee_id
+                    AND ssf.fact_type = 'SOCIAL_STATUS'
+                    AND ssf.value = 'COMPANY'
+                    AND ssf.effective_date <= #{refDate}
+                    AND (ssf.expire_date IS NULL OR #{refDate} < ssf.expire_date)
+              )
         ), director_social AS (
             SELECT NULLIF(it->>'deptId', '')::BIGINT AS dept_id,
                    SUM(dr.social_amount / dr.group_count) AS amount
@@ -451,8 +461,7 @@ public interface LedgerEntryMapper extends BaseMapperPlus<LedgerEntry, LedgerEnt
     /**
      * 宿舍费按部门汇总（支出）：对 DORMITORY=true 的在职/兼职员工逐人取宿舍费后求和。
      * <p>单人金额 = 门店宿舍费标准 dormStandard + 员工个人宿舍费（DORMITORY_FEE），两项相加。</p>
-     * <p>排除异地参保人员：社保金额（SOCIAL_FEE）严格介于 (0, 0.1) 之间为「在其它地方买社保」的哨兵值，
-     * 这类人公司不缴社保、不扣未参保 2% 提点，宿舍费支出也不计入。判定仅看金额哨兵，与 SOCIAL 开关无关。</p>
+     * <p>SOCIAL_STATUS=EXTERNAL（他处已缴）的员工不计宿舍费；不再使用 SOCIAL_FEE 金额哨兵。</p>
      * <p>部门归属口径与社保一致（DEPT 事实优先，缺失回退员工当前部门）。</p>
      */
     @Select("""
@@ -491,21 +500,18 @@ public interface LedgerEntryMapper extends BaseMapperPlus<LedgerEntry, LedgerEnt
                 LIMIT 1
             ) dormFee ON TRUE
             LEFT JOIN LATERAL (
-                SELECT NULLIF(BTRIM(f.value), '')::NUMERIC AS social_fee
+                SELECT f.value
                 FROM pj_people_salary_fact f
                 WHERE f.employee_id = e.employee_id
-                  AND f.fact_type = 'SOCIAL_FEE'
+                  AND f.fact_type = 'SOCIAL_STATUS'
                   AND f.effective_date <= #{refDate}
                   AND (f.expire_date IS NULL OR #{refDate} < f.expire_date)
                 ORDER BY f.effective_date DESC, f.create_time DESC
                 LIMIT 1
-            ) socialFee ON TRUE
+            ) socialStatus ON TRUE
             WHERE e.status IN ('ACTIVE', 'PARTTIME')
               AND dorm.value = 'true'
-              -- 异地参保哨兵：社保金额 SOCIAL_FEE 严格介于 (0, 0.1) = 在其它地方买社保，公司不缴社保也不扣 2% 提点，宿舍费不计入
-              AND NOT (socialFee.social_fee IS NOT NULL
-                       AND socialFee.social_fee > 0
-                       AND socialFee.social_fee < 0.1)
+              AND (socialStatus.value IS NULL OR socialStatus.value <> 'EXTERNAL')
         ), dept_policy AS (
             SELECT p.scope_key::BIGINT AS dept_id,
                    NULLIF(BTRIM(p.rule_content->>'dormStandard'), '')::NUMERIC AS standard,

@@ -125,18 +125,18 @@ public class ReceivedRealFactAdapter implements ReceivedRealFactPort {
     }
 
     @Override
-    public List<PerformanceContractSummaryDTO> listContractSummaries(String period, Long deptId, Long employeeId, String keyword) {
+    public List<PerformanceContractSummaryDTO> listContractSummaries(String period, Collection<Long> deptIds, Long employeeId, String keyword) {
         // period 可空：结佣列表仅录合同号不选期间时跨期汇总（mapper 内期间条件化）
-        return realMapper.selectContractSummaries(period, deptId, employeeId, keyword);
+        return realMapper.selectContractSummaries(period, deptIds, employeeId, keyword);
     }
 
     @Override
     public List<PerformanceContractSummaryDTO> listDirectionalPeriodSummaries(Collection<String> bizKeys, Long employeeId,
-                                                                               Long deptId) {
+                                                                               Collection<Long> deptIds) {
         if (bizKeys == null || bizKeys.isEmpty()) {
             return Collections.emptyList();
         }
-        return realMapper.selectDirectionalPeriodSummaries(bizKeys, bizKeys, employeeId, deptId);
+        return realMapper.selectDirectionalPeriodSummaries(bizKeys, bizKeys, employeeId, deptIds);
     }
 
     @Override
@@ -149,9 +149,9 @@ public class ReceivedRealFactAdapter implements ReceivedRealFactPort {
     }
 
     @Override
-    public List<PerformanceContractSummaryDTO> listApprovedApplies(Long deptId, Long employeeId, String keyword, String bizType,
+    public List<PerformanceContractSummaryDTO> listApprovedApplies(Collection<Long> deptIds, Long employeeId, String keyword, String bizType,
                                                                    String refundFilter) {
-        return realMapper.selectApprovedApplies(deptId, employeeId, keyword, bizType, refundFilter);
+        return realMapper.selectApprovedApplies(deptIds, employeeId, keyword, bizType, refundFilter);
     }
 
     @Override

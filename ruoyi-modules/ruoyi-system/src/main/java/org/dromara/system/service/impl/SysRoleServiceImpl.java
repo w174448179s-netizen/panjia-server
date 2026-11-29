@@ -617,4 +617,25 @@ public class SysRoleServiceImpl implements ISysRoleService, RoleService {
         return StreamUtils.toMap(list, SysRole::getRoleId, SysRole::getRoleName);
     }
 
+    /**
+     * 查询角色自定义数据权限勾选的部门 ID 列表（sys_role_dept）。
+     *
+     * @param roleId 角色 ID
+     * @return 部门 ID 列表；未配置时返回空列表
+     */
+    @Override
+    public List<Long> selectRoleDeptIds(Long roleId) {
+        if (ObjectUtil.isNull(roleId)) {
+            return Collections.emptyList();
+        }
+        return roleDeptMapper.lambda()
+            .select(SysRoleDept::getDeptId)
+            .eq(SysRoleDept::getRoleId, roleId)
+            .list()
+            .stream()
+            .map(SysRoleDept::getDeptId)
+            .filter(ObjectUtil::isNotNull)
+            .toList();
+    }
+
 }

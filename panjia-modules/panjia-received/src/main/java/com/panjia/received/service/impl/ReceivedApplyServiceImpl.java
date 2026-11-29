@@ -2797,8 +2797,9 @@ public class ReceivedApplyServiceImpl implements IReceivedApplyService, Received
 
     @Override
     public PageResult<ReceivedApply> list(ReceivedApplyBo query, PageQuery pageQuery) {
-        // §3.6 数据权限：所有登录用户仅本部门（含下级）审批单（统一走 DeptScopeUtils，超管不限）
-        Long effectiveDeptId = DeptScopeUtils.enforceSelfDeptScope(query == null ? null : query.getDeptId(), deptService::selectDeptAndChildById, "实收审批");
+        // §3.6 数据权限：按角色数据权限；未选门店=范围内全部门店合并，选了门店=该门店及下级
+        List<Long> effectiveDeptIds = DeptScopeUtils.resolveQueryDeptIds(
+            query == null ? null : query.getDeptId(), deptService::selectDeptAndChildById, "实收审批");
         // 去草稿（2026-10-29）后无新签的到账不建单：由「未绑定审批单的 ACTIVE 明细」聚合出
         // 「待匹配新签」展示行（pendingMatch=true、status 为空、expectedAmount=0）。
         // 状态筛选 PENDING 时只返回这些展示行；筛其他状态时不返回（避免干扰审批口径）。
@@ -2808,14 +2809,14 @@ public class ReceivedApplyServiceImpl implements IReceivedApplyService, Received
             && !"REFUND".equalsIgnoreCase(StringUtils.trimToEmpty(query.getRefundFilter()));
         List<ReceivedApply> pendingRows = pendingAllowed && query.getBatchId() == null
             && (pendingOnly || StringUtils.isBlank(query.getStatus()))
-            ? buildPendingRows(query, effectiveDeptId) : new ArrayList<>();
+            ? buildPendingRows(query, effectiveDeptIds) : new ArrayList<>();
         if (pendingOnly) {
             return pageRows(pendingRows, pageQuery, summaryOf(pendingRows));
         }
         // 分页查询：三个业绩列表统一排序（签约/认购时间倒序 → 业务键次序 → id 倒序兜底），
         // 业务键口径：一手房/房产金融/家装荐客订单号优先，其余合同号优先（与列表聚合口径一致）；
         // 不再按建单时间排（批量导入时建单时间集中且与业务发生顺序无关）
-        QueryWrapper<ReceivedApply> wrapper = buildListCondition(query, effectiveDeptId);
+        QueryWrapper<ReceivedApply> wrapper = buildListCondition(query, effectiveDeptIds);
         wrapper.orderByDesc("business_date")
             .last(", CASE WHEN biz_type IN ('一手房','房产金融','家装荐客') THEN COALESCE(NULLIF(order_no,''), NULLIF(contract_no,'')) ELSE COALESCE(NULLIF(contract_no,''), NULLIF(order_no,'')) END, id DESC");
         // 未选期间：同一合同/订单的 8、9 月单据合并为一行（详情按期间展开）；
@@ -2844,7 +2845,7 @@ public class ReceivedApplyServiceImpl implements IReceivedApplyService, Received
         // 汇总与列表行口径：与列表完全同条件（不含排序）一次聚合，随 summary 返回；
         // 未按员工筛选时为单据级（合同/订单）合计，按员工筛选时改为该员工自己的明细合计与应收份额
         // （单据级金额含同合同其他角色人金额，员工筛选时必须只统计该员工自己的部分）
-        QueryWrapper<ReceivedApply> sumWrapper = buildListCondition(query, effectiveDeptId);
+        QueryWrapper<ReceivedApply> sumWrapper = buildListCondition(query, effectiveDeptIds);
         BigDecimal totalReceivedAmount = BigDecimal.ZERO;
         BigDecimal totalExpectedAmount = BigDecimal.ZERO;
         BigDecimal totalExpectedConvertedAmount = BigDecimal.ZERO;
@@ -2887,7 +2888,7 @@ public class ReceivedApplyServiceImpl implements IReceivedApplyService, Received
             }
             // 折算后合计：新签业绩（应收）按业务类型分组金额 × 类型系数累加，汇总条与实收合计并排展示
             // （实收不做折算；应收口径与列表行 / 详情「应收合计·折算后」一致）
-            QueryWrapper<ReceivedApply> bizWrapper = buildListCondition(query, effectiveDeptId);
+            QueryWrapper<ReceivedApply> bizWrapper = buildListCondition(query, effectiveDeptIds);
             bizWrapper.select("biz_type", "COALESCE(SUM(expected_amount), 0) AS total_expected_amount");
             bizWrapper.groupBy("biz_type");
             List<Map<String, Object>> bizRows = applyMapper.selectMaps(bizWrapper);
@@ -3050,8 +3051,8 @@ public class ReceivedApplyServiceImpl implements IReceivedApplyService, Received
      * {@code pendingMatch=true}、{@code id/applyNo/status} 为空（不落库、不可审批）、
      * {@code expectedAmount=0}（新签为空即补录条件），其余取实收合同快照。
      */
-    private List<ReceivedApply> buildPendingRows(ReceivedApplyBo query, Long effectiveDeptId) {
-        List<Map<String, Object>> groups = detailMapper.selectPendingGroups(query.getPeriod(), effectiveDeptId,
+    private List<ReceivedApply> buildPendingRows(ReceivedApplyBo query, List<Long> deptIds) {
+        List<Map<String, Object>> groups = detailMapper.selectPendingGroups(query.getPeriod(), deptIds,
             query.getKeyword(), query.getBizType(), query.getEmployeeId());
         if (groups == null || groups.isEmpty()) {
             return new ArrayList<>();
@@ -3316,7 +3317,7 @@ public class ReceivedApplyServiceImpl implements IReceivedApplyService, Received
      * 只存 employee_external_code，故须按外部工号关联 pj_people_employee 取 dept_id
      * （兼容后续 employee_id 回填：优先 ID 直连，为空时按工号匹配）。
      */
-    private QueryWrapper<ReceivedApply> buildListCondition(ReceivedApplyBo query, Long effectiveDeptId) {
+    private QueryWrapper<ReceivedApply> buildListCondition(ReceivedApplyBo query, List<Long> deptIds) {
         QueryWrapper<ReceivedApply> wrapper = new QueryWrapper<>();
         wrapper.eq(StringUtils.isNotBlank(query.getPeriod()), "period", query.getPeriod())
             .eq(query.getBatchId() != null, "batch_id", query.getBatchId())
@@ -3330,10 +3331,18 @@ public class ReceivedApplyServiceImpl implements IReceivedApplyService, Received
                 .or().like("property_address", query.getKeyword()));
         // 审批节点数据隔离：审批中单据只允许本人角色对应节点可见
         applyApprovalNodeScope(wrapper);
-        if (effectiveDeptId != null) {
+        if (deptIds != null) {
             // 无员工归属的单据（贝壳实收空角色行按合同级入库，明细 employee_id/工号均为空）：
             // 按员工部门永远命中不了，会被部门筛选永久隐藏（待办能看到、驳回后列表找不到）。
-            // 故对「全部 ACTIVE 明细都无员工」的单据不受部门过滤，其余仍严格按部门子树隔离。
+            // 故对「全部 ACTIVE 明细都无员工」的单据不受部门过滤，其余仍严格按数据权限部门集合隔离。
+            List<Long> ids = deptIds.isEmpty() ? List.of(-1L) : deptIds;
+            StringBuilder ph = new StringBuilder();
+            for (int i = 0; i < ids.size(); i++) {
+                if (i > 0) {
+                    ph.append(',');
+                }
+                ph.append('{').append(i).append('}');
+            }
             wrapper.apply(
                 "(EXISTS (SELECT 1 FROM pj_received_detail rd"
                     + " JOIN pj_people_employee e ON (e.employee_id = rd.employee_id"
@@ -3341,15 +3350,13 @@ public class ReceivedApplyServiceImpl implements IReceivedApplyService, Received
                     + "       AND e.employee_code = rd.employee_external_code))"
                     + " WHERE rd.received_apply_id = pj_perf_received_apply.id"
                     + " AND rd.detail_status = 'ACTIVE'"
-                    + " AND (e.dept_id = {0}"
-                    + " OR e.dept_id IN (SELECT sd.dept_id FROM sys_dept sd"
-                    + " WHERE sd.ancestors LIKE CONCAT('%', {0}, '%'))))"
+                    + " AND e.dept_id IN (" + ph + "))"
                     + " OR NOT EXISTS (SELECT 1 FROM pj_received_detail rd0"
                     + " WHERE rd0.received_apply_id = pj_perf_received_apply.id"
                     + " AND rd0.detail_status = 'ACTIVE'"
                     + " AND (rd0.employee_id IS NOT NULL"
                     + "   OR COALESCE(rd0.employee_external_code, '') <> '')))",
-                effectiveDeptId);
+                ids.toArray());
         }
         // 员工筛选：通过实收明细关联员工（口径同上）
         if (query.getEmployeeId() != null) {
