@@ -249,10 +249,11 @@ public class ContractServiceImpl implements ContractService {
     public List<ContractExpiringVO> listExpiring() {
         LocalDate today = LocalDate.now();
         LocalDate remindEnd = today.plusDays(EXPIRE_REMIND_DAYS);
-        // 只查有固定期限的合同（无固定期限不参与到期提醒）
+        // 取数据权限内全部合同，归并出每员工每类型的最新一条后再判断到期，
+        // 避免只查临期合同而把「已续签到远期」的员工的旧合同误判为到期。
         LambdaQueryWrapper<Contract> expiringWrapper = new LambdaQueryWrapper<Contract>()
-            .isNotNull(Contract::getEndDate)
-            .le(Contract::getEndDate, remindEnd);
+            .select(Contract::getEmployeeId, Contract::getContractType, Contract::getStartDate,
+                Contract::getCreateTime, Contract::getEndDate, Contract::getDeptId);
         applyDataScope(expiringWrapper, null);
         List<Contract> contracts = contractMapper.selectListWithDataScope(expiringWrapper);
 
@@ -266,9 +267,10 @@ public class ContractServiceImpl implements ContractService {
             }
         }
 
-        // 已到期未重签（end_date < 今天）+ 即将到期（[今天, 今天+30]）
+        // 最新一条无固定期限（end_date 为空）或到期日超出提醒窗口 → 不提醒；
+        // 否则纳入：已到期未重签（end_date < 今天）+ 即将到期（[今天, 今天+30]）
         List<Contract> expiring = latestByKey.values().stream()
-            .filter(c -> !c.getEndDate().isBefore(today))
+            .filter(c -> c.getEndDate() != null && !c.getEndDate().isAfter(remindEnd))
             .toList();
         if (expiring.isEmpty()) {
             return List.of();
