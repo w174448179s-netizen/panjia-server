@@ -92,7 +92,7 @@ public class EmployeeServiceImpl implements EmployeeService {
     @Override
     public PageResult<EmployeeVO> pageList(EmployeeQuery query, PageQuery pageQuery) {
         LambdaQueryWrapper<Employee> wrapper = buildListWrapper(query);
-        Page<Employee> page = employeeMapper.selectPage(pageQuery.build(), wrapper);
+        Page<Employee> page = employeeMapper.selectPageWithDataScope(pageQuery.build(), wrapper);
         List<EmployeeVO> vos = page.getRecords().stream().map(this::toVO).toList();
         enrich(vos);
         return PageResult.build(vos, page.getTotal());
@@ -101,7 +101,7 @@ public class EmployeeServiceImpl implements EmployeeService {
     @Override
     public List<EmployeeVO> listForExport(EmployeeQuery query) {
         LambdaQueryWrapper<Employee> wrapper = buildListWrapper(query);
-        List<Employee> emps = employeeMapper.selectList(wrapper);
+        List<Employee> emps = employeeMapper.selectListWithDataScope(wrapper);
         List<EmployeeVO> vos = emps.stream().map(this::toVO).toList();
         enrich(vos);
         return vos;
