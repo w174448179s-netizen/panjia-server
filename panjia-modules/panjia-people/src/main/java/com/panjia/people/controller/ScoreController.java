@@ -133,7 +133,7 @@ public class ScoreController extends BaseController {
      * 由人事调整晚提交次数；平均积分/等级/扣点/扣款随修改实时重算。
      * 仅期间未锁定（未提交审批）时允许修改。
      */
-    @SaCheckPermission("people:score:list")
+    @SaCheckPermission("people:score:edit")
     @Log(title = "积分原始事实修改", businessType = BusinessType.UPDATE)
     @PutMapping("/{id}")
     public R<Void> updateRawFacts(@PathVariable Long id, @RequestBody Map<String, Object> body) {

@@ -42,7 +42,7 @@ public class LedgerEntryController {
      * 导入录入数据（模板列：方向 / 科目路径 / 部门 / 金额 / 生效日期 / 失效日期 / 备注）。
      * <p>整批校验通过才写入，任一行失败会返回逐行错误且不落库。</p>
      */
-    @SaCheckPermission("ledger:entry:add")
+    @SaCheckPermission("ledger:entry:import")
     @PostMapping(value = "/import", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public R<LedgerImportResultVO> importData(@RequestPart("file") MultipartFile file) throws Exception {
         List<LedgerEntryExcelRow> rows = ExcelBuilder.read(file.getInputStream(), LedgerEntryExcelRow.class).doReadSync();
@@ -50,7 +50,7 @@ public class LedgerEntryController {
     }
 
     /** 下载导入模板（仅表头） */
-    @SaCheckPermission("ledger:entry:list")
+    @SaCheckPermission("ledger:entry:template")
     @PostMapping("/importTemplate")
     public void importTemplate(HttpServletResponse response) {
         ExcelBuilder.of(Collections.<LedgerEntryExcelRow>emptyList(), LedgerEntryExcelRow.class)
@@ -58,7 +58,7 @@ public class LedgerEntryController {
     }
 
     /** 导出当前查询条件下的录入明细 */
-    @SaCheckPermission("ledger:entry:list")
+    @SaCheckPermission("ledger:entry:export")
     @PostMapping("/export")
     public void export(@RequestParam(required = false) String period,
                        @RequestParam(required = false) String direction,

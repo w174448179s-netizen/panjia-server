@@ -61,7 +61,7 @@ public class ScoreApprovalController extends BaseController {
      * 提交入口仅在绩效积分管理页（people:score:list 可见），
      * 后续审批办理由工作流引擎判权。
      */
-    @SaCheckPermission("people:score:list")
+    @SaCheckPermission("people:score:submit")
     @Log(title = "积分审批", businessType = BusinessType.INSERT)
     @PostMapping("/submit")
     public R<Void> submit(@RequestBody Map<String, String> body) {
@@ -72,7 +72,7 @@ public class ScoreApprovalController extends BaseController {
     /**
      * 认领当前节点待办（积分审批总监节点：事后补赋总监角色）。
      */
-    @SaCheckPermission("people:score:list")
+    @SaCheckPermission("people:score:submit")
     @Log(title = "积分审批任务认领", businessType = BusinessType.UPDATE)
     @PostMapping("/{id}/claim")
     public R<Boolean> claim(@PathVariable Long id) {

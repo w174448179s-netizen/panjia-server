@@ -60,7 +60,7 @@ public class AttendanceApprovalController extends BaseController {
      * 提交入口仅在考勤明细管理页（people:attendance:list 可见），
      * 后续审批办理由工作流引擎判权。
      */
-    @SaCheckPermission("people:attendance:list")
+    @SaCheckPermission("people:attendance:submit")
     @Log(title = "考勤审批", businessType = BusinessType.INSERT)
     @PostMapping("/submit")
     public R<Void> submit(@RequestBody Map<String, String> body) {
@@ -71,7 +71,7 @@ public class AttendanceApprovalController extends BaseController {
     /**
      * 认领当前节点待办（考勤月度审批总监节点：事后补赋总监角色）。
      */
-    @SaCheckPermission("people:attendance:list")
+    @SaCheckPermission("people:attendance:submit")
     @Log(title = "考勤审批任务认领", businessType = BusinessType.UPDATE)
     @PostMapping("/{id}/claim")
     public R<Boolean> claim(@PathVariable Long id) {

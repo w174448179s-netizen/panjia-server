@@ -13,6 +13,7 @@ import java.io.Serial;
 import java.io.Serializable;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.List;
 
 /** 工资明细（一人一条） */
 @Data
@@ -156,4 +157,12 @@ public class PayrollDetail implements Serializable {
     @TableField(exist = false)
     @Translation(type = TransConstant.DEPT_ID_TO_NAME, mapper = "deptId")
     private String deptName;
+
+    /** 当期已审批的其他收入逐笔记录（查询时组装，非入库字段） */
+    @TableField(exist = false)
+    private List<ManualItem> otherIncomeItems;
+
+    /** 当期已审批的其他支出逐笔记录（查询时组装，非入库字段） */
+    @TableField(exist = false)
+    private List<ManualItem> otherDeductItems;
 }

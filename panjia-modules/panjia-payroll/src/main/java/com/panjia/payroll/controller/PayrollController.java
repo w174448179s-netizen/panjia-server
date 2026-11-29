@@ -70,7 +70,7 @@ public class PayrollController {
      * 个税回补导入：外部个税系统（扣缴端）算税后回填，覆盖个税、重算实发、重汇总批次。
      * 请求体：员工ID(字符串雪花) → 本月个税。权限沿用算薪权限（同一操作人）。
      */
-    @SaCheckPermission("payroll:batch:calculate")
+    @SaCheckPermission("payroll:batch:taximport")
     @PostMapping("/{id}/tax-import")
     public R<PayrollBatch> importTax(@PathVariable Long id, @RequestBody Map<String, BigDecimal> taxByEmployeeId) {
         return R.ok(batchService.importTax(id, taxByEmployeeId, LoginHelper.getUserId()));

@@ -1297,4 +1297,15 @@ public class EmployeeServiceImpl implements EmployeeService {
         emp.setSalaryQueryPassword(hash);
         employeeMapper.updateById(emp);
     }
+
+    @Override
+    public void resetSalaryQueryPassword(Long employeeId) {
+        if (employeeId == null) {
+            throw new ServiceException("员工ID不能为空");
+        }
+        int rows = employeeMapper.clearSalaryQueryPassword(employeeId);
+        if (rows == 0) {
+            throw new ServiceException("员工不存在");
+        }
+    }
 }

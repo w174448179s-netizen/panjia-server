@@ -134,6 +134,22 @@ public class EmployeeController extends BaseController {
     }
 
     /**
+     * 重置员工工资/合同查询密码（清空后员工首次进入查询页需重新设置）。
+     * <p>
+     * 管理员无法查看原密码，只能重置；权限沿用员工编辑权限。
+     *
+     * @param employeeId 员工 ID
+     * @return 结果
+     */
+    @SaCheckPermission("people:employee:edit")
+    @Log(title = "员工管理", businessType = BusinessType.UPDATE)
+    @PostMapping("/{employeeId}/reset-query-password")
+    public R<Void> resetQueryPassword(@PathVariable Long employeeId) {
+        employeeService.resetSalaryQueryPassword(employeeId);
+        return R.ok("查询密码已重置");
+    }
+
+    /**
      * 调整算薪事实生效日期（值不变，仅平移生效日）：用于更正录入时选错生效日的场景。
      * 请求体：{ factTypes: ["MENTOR"] 或 ["ALL"]（全部项），newDate: "2026-04-01" }
      * 权限沿用员工编辑权限（同一操作环节）。
@@ -309,7 +325,7 @@ public class EmployeeController extends BaseController {
      * @param query    筛选条件
      * @param response HTTP 响应
      */
-    @SaCheckPermission("people:employee:list")
+    @SaCheckPermission("people:employee:export")
     @GetMapping("/export")
     public void exportEmployees(EmployeeQuery query, HttpServletResponse response) {
         com.panjia.importutil.template.model.ImportTemplate template =
