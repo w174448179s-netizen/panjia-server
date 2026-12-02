@@ -486,13 +486,16 @@ public class PayrollBatchService {
         Map<Long, Integer> deptInsuredCountMap = new HashMap<>();
 
         // 组级计缴参保人数：按员工所在组别直接统计。
+        // 店长本人社保统一不计入任何团队业绩的社保业绩扣款（2026-12 定稿，店长/总监两套口径均剔除，
+        // 修复各门店店长是否计入不一致——如锦城名都店少统计一人）
         // 「不计入店长团队」联动（2026-10-19）：被排除人员只从**店长口径**人数剔除；
-        // 总监用原始人数口径（headcountAll），社保扣款两套分开
+        // 总监仍用原始人数口径（headcountAll，含被排除员工），社保扣款两套分开
         Map<Long, Integer> headcountByDept = new HashMap<>();
         Map<Long, Integer> headcountAll = new HashMap<>();
         for (EmployeeSnapshot es : employees) {
             if (es.getDeptId() == null) continue;
             if (!SalaryCalculationEngine.isInsuredHeadcount(es, input.snapshot)) continue;
+            if (SalaryCalculationEngine.isStoreManager(es)) continue;
             headcountAll.merge(es.getDeptId(), 1, Integer::sum);
             if (Boolean.TRUE.equals(es.getExcludeTeam())) continue;
             headcountByDept.merge(es.getDeptId(), 1, Integer::sum);
@@ -978,6 +981,21 @@ public class PayrollBatchService {
 
     public List<PayrollDetail> listDetails(Long batchId) {
         List<PayrollDetail> details = detailMapper.selectByBatchId(batchId);
+        // 按当前登录人数据范围过滤：不受限→全量；仅本人→本人；部门范围→范围内门店
+        var scope = dataScopeService.resolve();
+        if (!scope.isUnrestricted()) {
+            if (scope.isSelfOnly()) {
+                Long myEmpId = myEmployeeId();
+                details = details.stream()
+                    .filter(d -> myEmpId != null && Objects.equals(d.getEmployeeId(), myEmpId))
+                    .toList();
+            } else {
+                var allowed = scope.getDeptIds();
+                details = details.stream()
+                    .filter(d -> d.getDeptId() != null && allowed.contains(d.getDeptId()))
+                    .toList();
+            }
+        }
         if (!details.isEmpty()) {
             fillManualItemDetails(details, details.get(0).getPeriod());
         }
@@ -1172,7 +1190,8 @@ public class PayrollBatchService {
      * 组织工资明细页（总监/财务）：查指定员工在指定期间的已审批结佣明细（含合同/房源/比例 enrichment）。
      */
     public List<CommissionItemDTO> listCommissionTrace(String period, Long employeeId) {
-        return enrichConvertedAmounts(commissionQueryPort.findLockedByEmployee(period, employeeId));
+        return applyScopeToCommissionItems(
+            enrichConvertedAmounts(commissionQueryPort.findLockedByEmployee(period, employeeId)));
     }
 
     /**
@@ -1213,7 +1232,8 @@ public class PayrollBatchService {
      * 组织工资明细页（总监/财务）：查指定门店团队成员的新签明细。
      */
     public List<CommissionItemDTO> listTeamNewSign(String period, Long deptId) {
-        return enrichConvertedAmounts(commissionQueryPort.findNewSignByDept(period, deptId));
+        return applyScopeToCommissionItems(
+            enrichConvertedAmounts(commissionQueryPort.findNewSignByDept(period, deptId)));
     }
 
     /**
@@ -1224,17 +1244,48 @@ public class PayrollBatchService {
      */
     public List<CommissionItemDTO> listAllCommissionForExport(String period) {
         List<CommissionItemDTO> locked = commissionQueryPort.findLocked(period, null);
-        if (locked != null && !locked.isEmpty()) {
-            return enrichConvertedAmounts(locked);
-        }
-        return enrichConvertedAmounts(commissionQueryPort.findRealFacts(period, null));
+        List<CommissionItemDTO> items = (locked != null && !locked.isEmpty())
+            ? locked
+            : commissionQueryPort.findRealFacts(period, null);
+        return applyScopeToCommissionItems(enrichConvertedAmounts(items));
     }
 
     /**
      * 导出用：查指定期间全部新签明细（deptId=null 不限门店）。
      */
     public List<CommissionItemDTO> listAllNewSignForExport(String period) {
-        return enrichConvertedAmounts(commissionQueryPort.findNewSignByDept(period, null));
+        return applyScopeToCommissionItems(
+            enrichConvertedAmounts(commissionQueryPort.findNewSignByDept(period, null)));
+    }
+
+    /** 当前登录人关联的员工 ID（用于「仅本人」数据权限过滤）；无档案返回 null */
+    private Long myEmployeeId() {
+        EmployeeMainDataDTO me = employeeMainDataQueryPort.getByUserId(LoginHelper.getUserId());
+        return me == null ? null : me.getEmployeeId();
+    }
+
+    /**
+     * 按当前登录人数据范围过滤结佣/新签明细：不受限原样返回；仅本人按 employeeId；部门范围按 deptId。
+     * 用于工资明细页与导出/追溯接口，避免仅授 payroll:detail:list 的角色越权看到全公司数据。
+     */
+    private List<CommissionItemDTO> applyScopeToCommissionItems(List<CommissionItemDTO> items) {
+        if (items == null || items.isEmpty()) {
+            return items;
+        }
+        var scope = dataScopeService.resolve();
+        if (scope.isUnrestricted()) {
+            return items;
+        }
+        if (scope.isSelfOnly()) {
+            Long myEmpId = myEmployeeId();
+            return items.stream()
+                .filter(it -> myEmpId != null && Objects.equals(it.getEmployeeId(), myEmpId))
+                .toList();
+        }
+        var allowed = scope.getDeptIds();
+        return items.stream()
+            .filter(it -> it.getDeptId() != null && allowed.contains(it.getDeptId()))
+            .toList();
     }
 
     /**

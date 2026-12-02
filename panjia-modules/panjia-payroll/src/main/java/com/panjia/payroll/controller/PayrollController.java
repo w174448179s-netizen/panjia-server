@@ -1,6 +1,7 @@
 package com.panjia.payroll.controller;
 
 import cn.dev33.satoken.annotation.SaCheckPermission;
+import cn.dev33.satoken.annotation.SaMode;
 import com.panjia.contracts.dto.CommissionItemDTO;
 import com.panjia.contracts.dto.EmployeeMainDataDTO;
 import com.panjia.contracts.port.EmployeeCredentialPort;
@@ -93,8 +94,8 @@ public class PayrollController {
         return R.ok(batchService.send(id, LoginHelper.getUserId(), LoginHelper.getUsername()));
     }
 
-    /** 批次列表 */
-    @SaCheckPermission("payroll:batch:list")
+    /** 批次列表（工资明细页免开「算薪批次」也能选批次：payroll:detail:list 亦可访问） */
+    @SaCheckPermission(value = {"payroll:batch:list", "payroll:detail:list"}, mode = SaMode.OR)
     @GetMapping
     public R<List<PayrollBatch>> list(@RequestParam(required = false) String period) {
         return R.ok(batchService.list(period));
