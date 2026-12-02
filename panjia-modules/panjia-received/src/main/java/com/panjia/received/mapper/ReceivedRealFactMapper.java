@@ -196,7 +196,7 @@ public interface ReceivedRealFactMapper {
     @Select("""
         <script>
         WITH s AS (
-            SELECT CASE WHEN rc.biz_type IN ('一手房','房产金融','家装荐客') THEN COALESCE(NULLIF(rc.order_no,''), NULLIF(rc.contract_no,'')) ELSE COALESCE(NULLIF(rc.contract_no,''), NULLIF(rc.order_no,'')) END AS biz_key,
+            SELECT CASE WHEN rc.biz_type IN ('一手房','房产金融','家装荐客','金融') THEN COALESCE(NULLIF(rc.order_no,''), NULLIF(rc.contract_no,'')) ELSE COALESCE(NULLIF(rc.contract_no,''), NULLIF(rc.order_no,'')) END AS biz_key,
                    rc.contract_no,
                    rc.order_no,
                    rc.biz_type,
@@ -388,7 +388,7 @@ public interface ReceivedRealFactMapper {
     @Select("""
         <script>
         WITH s AS (
-            SELECT CASE WHEN rc.biz_type IN ('一手房','房产金融','家装荐客')
+            SELECT CASE WHEN rc.biz_type IN ('一手房','房产金融','家装荐客','金融')
                         THEN COALESCE(NULLIF(rc.order_no,''), NULLIF(rc.contract_no,''))
                         ELSE COALESCE(NULLIF(rc.contract_no,''), NULLIF(rc.order_no,'')) END AS biz_key,
                    rd.period AS period,

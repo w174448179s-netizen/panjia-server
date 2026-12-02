@@ -77,7 +77,7 @@ public class ReceivedApplyServiceImpl implements IReceivedApplyService, Received
     private static final String CONFIG_SKIP_FINANCE = "panjia.flow.skip_finance";
 
     /** 以订单号为业务键的业务类型；其余以合同号为准（与前端 resolveBizNo、SQL 聚合口径一致） */
-    private static final Set<String> BIZ_TYPE_ORDER_FIRST = Set.of("一手房", "房产金融", "家装荐客");
+    private static final Set<String> BIZ_TYPE_ORDER_FIRST = Set.of("一手房", "房产金融", "家装荐客", "金融");
     /** 导入问题类型：实收转人工审批（回写导入批次问题清单，非阻塞） */
     private static final String ISSUE_TYPE_MANUAL_APPROVAL = "RECEIVED_MANUAL_APPROVAL";
     /** 问题清单类型：实收到账无新签，明细已入库、未建单（与 ImportIssueType.RECEIVED_NO_EXPECT_PENDING 同码） */
@@ -2818,7 +2818,7 @@ public class ReceivedApplyServiceImpl implements IReceivedApplyService, Received
         // 不再按建单时间排（批量导入时建单时间集中且与业务发生顺序无关）
         QueryWrapper<ReceivedApply> wrapper = buildListCondition(query, effectiveDeptIds);
         wrapper.orderByDesc("business_date")
-            .last(", CASE WHEN biz_type IN ('一手房','房产金融','家装荐客') THEN COALESCE(NULLIF(order_no,''), NULLIF(contract_no,'')) ELSE COALESCE(NULLIF(contract_no,''), NULLIF(order_no,'')) END, id DESC");
+            .last(", CASE WHEN biz_type IN ('一手房','房产金融','家装荐客','金融') THEN COALESCE(NULLIF(order_no,''), NULLIF(contract_no,'')) ELSE COALESCE(NULLIF(contract_no,''), NULLIF(order_no,'')) END, id DESC");
         // 未选期间：同一合同/订单的 8、9 月单据合并为一行（详情按期间展开）；
         // 选定期：保持单据维度，退单月展示 TD 冲减单
         if (StringUtils.isBlank(query.getPeriod())) {

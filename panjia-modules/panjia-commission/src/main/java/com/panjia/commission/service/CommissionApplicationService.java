@@ -2929,7 +2929,7 @@ public class CommissionApplicationService {
      * 一手房/房产金融/家装荐客订单号优先、合同号兜底；其余合同号优先、订单号兜底。
      */
     private static String normalizedBizKey(String bizType, String orderNo, String contractNo) {
-        boolean orderFirst = "一手房".equals(bizType) || "房产金融".equals(bizType) || "家装荐客".equals(bizType);
+        boolean orderFirst = "一手房".equals(bizType) || "房产金融".equals(bizType) || "家装荐客".equals(bizType) || "金融".equals(bizType);
         if (orderFirst) {
             return StringUtils.isNotBlank(orderNo) ? orderNo : contractNo;
         }

@@ -180,8 +180,8 @@ public interface CommissionItemMapper extends BaseMapperPlus<CommissionItem, Com
                    ) AS next_period
             FROM (
                 SELECT a.period,
-                       t.biz_type IN ('一手房','房产金融','家装荐客') AS order_first,
-                       CASE WHEN t.biz_type IN ('一手房','房产金融','家装荐客')
+                       t.biz_type IN ('一手房','房产金融','家装荐客','金融') AS order_first,
+                       CASE WHEN t.biz_type IN ('一手房','房产金融','家装荐客','金融')
                             THEN COALESCE(NULLIF(a.order_no,''), NULLIF(a.contract_no,''))
                             ELSE COALESCE(NULLIF(a.contract_no,''), NULLIF(a.order_no,'')) END AS biz_key,
                        (COALESCE(a.total_amount, 0) &lt; 0) AS is_neg
@@ -200,7 +200,7 @@ public interface CommissionItemMapper extends BaseMapperPlus<CommissionItem, Com
             -- 按本单到账归属窗口切片，锁定后新增实收继续计入；
             -- recv_pos_amt=当期正向合计，recv_neg_amt=当期负部（冲正/退单行展示用，当期无负数时为 NULL）；
             -- 正负分开累计，避免冲正被并入正向行
-            SELECT CASE WHEN rc.biz_type IN ('一手房','房产金融','家装荐客')
+            SELECT CASE WHEN rc.biz_type IN ('一手房','房产金融','家装荐客','金融')
                         THEN COALESCE(NULLIF(rc.order_no,''), NULLIF(rc.contract_no,''))
                         ELSE COALESCE(NULLIF(rc.contract_no,''), NULLIF(rc.order_no,'')) END AS biz_key,
                    COALESCE(rd.employee_id, e.employee_id) AS employee_id,
@@ -216,7 +216,7 @@ public interface CommissionItemMapper extends BaseMapperPlus<CommissionItem, Com
             CROSS JOIN app_info app
             LEFT JOIN pj_perf_received_apply ra ON ra.id = rd.received_apply_id
             WHERE rd.detail_status = 'ACTIVE'
-              AND (CASE WHEN rc.biz_type IN ('一手房','房产金融','家装荐客')
+              AND (CASE WHEN rc.biz_type IN ('一手房','房产金融','家装荐客','金融')
                         THEN COALESCE(NULLIF(rc.order_no,''), NULLIF(rc.contract_no,''))
                         ELSE COALESCE(NULLIF(rc.contract_no,''), NULLIF(rc.order_no,'')) END) = app.biz_key
               AND (rd.received_apply_id IS NULL OR ra.status = 'APPROVED')
@@ -235,7 +235,7 @@ public interface CommissionItemMapper extends BaseMapperPlus<CommissionItem, Com
             -- 与 active_received 同配对/同有效口径/同到账窗口的 ACTIVE rd 行，逐行取链原值求和；
             -- orig_pos_amt=当期正向行链原值，orig_neg_amt=当期负部行链原值
             -- （实收加人新人行 MANUAL-RADJ 无前序，按 0 计）
-            SELECT CASE WHEN rc.biz_type IN ('一手房','房产金融','家装荐客')
+            SELECT CASE WHEN rc.biz_type IN ('一手房','房产金融','家装荐客','金融')
                         THEN COALESCE(NULLIF(rc.order_no,''), NULLIF(rc.contract_no,''))
                         ELSE COALESCE(NULLIF(rc.contract_no,''), NULLIF(rc.order_no,'')) END AS biz_key,
                    COALESCE(rd.employee_id, e.employee_id) AS employee_id,
@@ -258,7 +258,7 @@ public interface CommissionItemMapper extends BaseMapperPlus<CommissionItem, Com
             LEFT JOIN pj_perf_received_apply ra ON ra.id = rd.received_apply_id
             LEFT JOIN reversed_rd_chain rrc ON rrc.source_key = rd.source_key
             WHERE rd.detail_status = 'ACTIVE'
-              AND (CASE WHEN rc.biz_type IN ('一手房','房产金融','家装荐客')
+              AND (CASE WHEN rc.biz_type IN ('一手房','房产金融','家装荐客','金融')
                         THEN COALESCE(NULLIF(rc.order_no,''), NULLIF(rc.contract_no,''))
                         ELSE COALESCE(NULLIF(rc.contract_no,''), NULLIF(rc.order_no,'')) END) = app.biz_key
               AND (rd.received_apply_id IS NULL OR ra.status = 'APPROVED')
@@ -276,10 +276,10 @@ public interface CommissionItemMapper extends BaseMapperPlus<CommissionItem, Com
                        FROM pj_commission_application b
                        WHERE b.status IN ('SUBMITTED','APPROVED','LOCKED')
                          AND COALESCE(b.total_amount, 0) &lt; 0
-                         AND (CASE WHEN t.biz_type IN ('一手房','房产金融','家装荐客')
+                         AND (CASE WHEN t.biz_type IN ('一手房','房产金融','家装荐客','金融')
                                    THEN COALESCE(NULLIF(b.order_no,''), NULLIF(b.contract_no,''))
                                    ELSE COALESCE(NULLIF(b.contract_no,''), NULLIF(b.order_no,'')) END)
-                           = (CASE WHEN t.biz_type IN ('一手房','房产金融','家装荐客')
+                           = (CASE WHEN t.biz_type IN ('一手房','房产金融','家装荐客','金融')
                                    THEN COALESCE(NULLIF(a.order_no,''), NULLIF(a.contract_no,''))
                                    ELSE COALESCE(NULLIF(a.contract_no,''), NULLIF(a.order_no,'')) END)
                    ) AS has_neg
@@ -399,7 +399,7 @@ public interface CommissionItemMapper extends BaseMapperPlus<CommissionItem, Com
             SELECT SUM(a.recv_pos_amt) AS recv_pos_all,
                    SUM(a.recv_neg_amt) AS recv_neg_all
             FROM active_received a
-            WHERE a.biz_key = CASE WHEN ci.biz_type IN ('一手房','房产金融','家装荐客')
+            WHERE a.biz_key = CASE WHEN ci.biz_type IN ('一手房','房产金融','家装荐客','金融')
                                    THEN COALESCE(NULLIF(ci.order_no,''), NULLIF(ci.contract_no,''))
                                    ELSE COALESCE(NULLIF(ci.contract_no,''), NULLIF(ci.order_no,'')) END
               AND (a.employee_id = ci.employee_id
@@ -411,7 +411,7 @@ public interface CommissionItemMapper extends BaseMapperPlus<CommissionItem, Com
                    OR (NOT EXISTS (
                            SELECT 1 FROM pj_perf_fact f3
                            WHERE f3.fact_type = 'PERF_EXPECT' AND f3.fact_status = 'ACTIVE'
-                             AND (CASE WHEN f3.biz_type IN ('一手房','房产金融','家装荐客')
+                             AND (CASE WHEN f3.biz_type IN ('一手房','房产金融','家装荐客','金融')
                                        THEN COALESCE(NULLIF(f3.order_no,''), NULLIF(f3.contract_no,''))
                                        ELSE COALESCE(NULLIF(f3.contract_no,''), NULLIF(f3.order_no,'')) END)
                                  = a.biz_key
@@ -419,7 +419,7 @@ public interface CommissionItemMapper extends BaseMapperPlus<CommissionItem, Com
                              AND f3.role_type IS NOT DISTINCT FROM a.role_type)
                        AND (SELECT count(DISTINCT f4.role_type) FROM pj_perf_fact f4
                             WHERE f4.fact_type = 'PERF_EXPECT' AND f4.fact_status = 'ACTIVE'
-                              AND (CASE WHEN f4.biz_type IN ('一手房','房产金融','家装荐客')
+                              AND (CASE WHEN f4.biz_type IN ('一手房','房产金融','家装荐客','金融')
                                         THEN COALESCE(NULLIF(f4.order_no,''), NULLIF(f4.contract_no,''))
                                         ELSE COALESCE(NULLIF(f4.contract_no,''), NULLIF(f4.order_no,'')) END)
                                   = a.biz_key
@@ -429,7 +429,7 @@ public interface CommissionItemMapper extends BaseMapperPlus<CommissionItem, Com
             SELECT SUM(o.orig_pos_amt) AS orig_pos_all,
                    SUM(o.orig_neg_amt) AS orig_neg_all
             FROM original_received o
-            WHERE o.biz_key = CASE WHEN ci.biz_type IN ('一手房','房产金融','家装荐客')
+            WHERE o.biz_key = CASE WHEN ci.biz_type IN ('一手房','房产金融','家装荐客','金融')
                                    THEN COALESCE(NULLIF(ci.order_no,''), NULLIF(ci.contract_no,''))
                                    ELSE COALESCE(NULLIF(ci.contract_no,''), NULLIF(ci.order_no,'')) END
               AND (o.employee_id = ci.employee_id
@@ -439,7 +439,7 @@ public interface CommissionItemMapper extends BaseMapperPlus<CommissionItem, Com
                    OR (NOT EXISTS (
                            SELECT 1 FROM pj_perf_fact f3
                            WHERE f3.fact_type = 'PERF_EXPECT' AND f3.fact_status = 'ACTIVE'
-                             AND (CASE WHEN f3.biz_type IN ('一手房','房产金融','家装荐客')
+                             AND (CASE WHEN f3.biz_type IN ('一手房','房产金融','家装荐客','金融')
                                        THEN COALESCE(NULLIF(f3.order_no,''), NULLIF(f3.contract_no,''))
                                        ELSE COALESCE(NULLIF(f3.contract_no,''), NULLIF(f3.order_no,'')) END)
                                  = o.biz_key
@@ -447,7 +447,7 @@ public interface CommissionItemMapper extends BaseMapperPlus<CommissionItem, Com
                              AND f3.role_type IS NOT DISTINCT FROM o.role_type)
                        AND (SELECT count(DISTINCT f4.role_type) FROM pj_perf_fact f4
                             WHERE f4.fact_type = 'PERF_EXPECT' AND f4.fact_status = 'ACTIVE'
-                              AND (CASE WHEN f4.biz_type IN ('一手房','房产金融','家装荐客')
+                              AND (CASE WHEN f4.biz_type IN ('一手房','房产金融','家装荐客','金融')
                                         THEN COALESCE(NULLIF(f4.order_no,''), NULLIF(f4.contract_no,''))
                                         ELSE COALESCE(NULLIF(f4.contract_no,''), NULLIF(f4.order_no,'')) END)
                                   = o.biz_key

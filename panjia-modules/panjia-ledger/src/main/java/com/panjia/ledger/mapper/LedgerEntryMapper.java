@@ -58,7 +58,7 @@ public interface LedgerEntryMapper extends BaseMapperPlus<LedgerEntry, LedgerEnt
             JOIN pj_commission_item ci ON ci.application_id = sa.id AND ci.status = 'APPROVED'
             WHERE NULLIF(BTRIM(ci.order_no), '') IS NOT NULL
         ), received AS (
-            SELECT CASE WHEN c.biz_type IN ('一手房','房产金融','家装荐客')
+            SELECT CASE WHEN c.biz_type IN ('一手房','房产金融','家装荐客','金融')
                         THEN COALESCE(NULLIF(c.order_no, ''), NULLIF(c.contract_no, ''))
                         ELSE COALESCE(NULLIF(c.contract_no, ''), NULLIF(c.order_no, '')) END AS biz_key,
                    d.period,
@@ -107,7 +107,7 @@ public interface LedgerEntryMapper extends BaseMapperPlus<LedgerEntry, LedgerEnt
             WHERE biz_key IS NOT NULL AND period IS NOT NULL
             GROUP BY biz_key, period, dept_id
         ), expect_signs AS (
-            SELECT CASE WHEN pe.biz_type IN ('一手房','房产金融','家装荐客')
+            SELECT CASE WHEN pe.biz_type IN ('一手房','房产金融','家装荐客','金融')
                         THEN COALESCE(NULLIF(pe.order_no, ''), NULLIF(pe.contract_no, ''))
                         ELSE COALESCE(NULLIF(pe.contract_no, ''), NULLIF(pe.order_no, '')) END AS biz_key,
                    pe.period,

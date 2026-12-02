@@ -75,7 +75,7 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
         SELECT GROUPING(f.biz_type) AS "isTotal",
                f.biz_type AS "bizType",
                COUNT(*) AS "detailCount",
-               COUNT(DISTINCT CASE WHEN f.biz_type IN ('一手房','房产金融','家装荐客') THEN COALESCE(NULLIF(f.order_no,''), NULLIF(f.contract_no,'')) ELSE COALESCE(NULLIF(f.contract_no,''), NULLIF(f.order_no,'')) END) AS "contractCount",
+               COUNT(DISTINCT CASE WHEN f.biz_type IN ('一手房','房产金融','家装荐客','金融') THEN COALESCE(NULLIF(f.order_no,''), NULLIF(f.contract_no,'')) ELSE COALESCE(NULLIF(f.contract_no,''), NULLIF(f.order_no,'')) END) AS "contractCount",
                COUNT(DISTINCT f.employee_id) AS "employeeCount",
                COALESCE(SUM(f.performance_amount), 0) AS "totalAmount"
         FROM pj_perf_fact f
@@ -176,7 +176,7 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
     /*
      * 业务键（订单号 / 合同号）统一口径（2026-10-29 定稿）：
      *
-     *   CASE WHEN biz_type IN ('一手房','房产金融','家装荐客')
+     *   CASE WHEN biz_type IN ('一手房','房产金融','家装荐客','金融')
      *        THEN COALESCE(NULLIF(order_no,''),    NULLIF(contract_no,''))
      *        ELSE COALESCE(NULLIF(contract_no,''), NULLIF(order_no,''))
      *   END
@@ -280,9 +280,9 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
           <if test="selfEmployeeId != null">
             AND f.employee_id = #{selfEmployeeId}
           </if>
-        GROUP BY CASE WHEN f.biz_type IN ('一手房','房产金融','家装荐客') THEN COALESCE(NULLIF(f.order_no,''), NULLIF(f.contract_no,'')) ELSE COALESCE(NULLIF(f.contract_no,''), NULLIF(f.order_no,'')) END
+        GROUP BY CASE WHEN f.biz_type IN ('一手房','房产金融','家装荐客','金融') THEN COALESCE(NULLIF(f.order_no,''), NULLIF(f.contract_no,'')) ELSE COALESCE(NULLIF(f.contract_no,''), NULLIF(f.order_no,'')) END
         ORDER BY "businessDate" DESC,
-                 MAX(CASE WHEN f.biz_type IN ('一手房','房产金融','家装荐客') THEN COALESCE(NULLIF(f.order_no,''), NULLIF(f.contract_no,'')) ELSE COALESCE(NULLIF(f.contract_no,''), NULLIF(f.order_no,'')) END)
+                 MAX(CASE WHEN f.biz_type IN ('一手房','房产金融','家装荐客','金融') THEN COALESCE(NULLIF(f.order_no,''), NULLIF(f.contract_no,'')) ELSE COALESCE(NULLIF(f.contract_no,''), NULLIF(f.order_no,'')) END)
         LIMIT #{pageSize} OFFSET #{offset}
         </script>
         """)
@@ -304,7 +304,7 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
      */
     @Select("""
         <script>
-        SELECT COUNT(DISTINCT CASE WHEN f.biz_type IN ('一手房','房产金融','家装荐客') THEN COALESCE(NULLIF(f.order_no,''), NULLIF(f.contract_no,'')) ELSE COALESCE(NULLIF(f.contract_no,''), NULLIF(f.order_no,'')) END)
+        SELECT COUNT(DISTINCT CASE WHEN f.biz_type IN ('一手房','房产金融','家装荐客','金融') THEN COALESCE(NULLIF(f.order_no,''), NULLIF(f.contract_no,'')) ELSE COALESCE(NULLIF(f.contract_no,''), NULLIF(f.order_no,'')) END)
         FROM pj_perf_fact f
         WHERE
         <choose>
@@ -1485,7 +1485,7 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
                    FROM pj_perf_fact e
                    WHERE e.fact_status = 'ACTIVE' AND e.fact_type = 'PERF_EXPECT'
                      <if test="period != null and period != ''">AND e.period = #{period}</if>
-                     AND (CASE WHEN e.biz_type IN ('一手房','房产金融','家装荐客') THEN COALESCE(NULLIF(e.order_no,''), NULLIF(e.contract_no,'')) ELSE COALESCE(NULLIF(e.contract_no,''), NULLIF(e.order_no,'')) END) = s.biz_key
+                     AND (CASE WHEN e.biz_type IN ('一手房','房产金融','家装荐客','金融') THEN COALESCE(NULLIF(e.order_no,''), NULLIF(e.contract_no,'')) ELSE COALESCE(NULLIF(e.contract_no,''), NULLIF(e.order_no,'')) END) = s.biz_key
                ), 0) AS "expectedAmount",
                CASE
                    WHEN bool_or(s.ra_status = 'SUBMITTED') THEN 'SUBMITTED'
@@ -1496,7 +1496,7 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
                COUNT(DISTINCT s.employee_id) AS "employeeCount",
                COUNT(*) AS "detailCount"
         FROM (
-            SELECT CASE WHEN f.biz_type IN ('一手房','房产金融','家装荐客') THEN COALESCE(NULLIF(f.order_no,''), NULLIF(f.contract_no,'')) ELSE COALESCE(NULLIF(f.contract_no,''), NULLIF(f.order_no,'')) END AS biz_key,
+            SELECT CASE WHEN f.biz_type IN ('一手房','房产金融','家装荐客','金融') THEN COALESCE(NULLIF(f.order_no,''), NULLIF(f.contract_no,'')) ELSE COALESCE(NULLIF(f.contract_no,''), NULLIF(f.order_no,'')) END AS biz_key,
                    f.order_no,
                    f.biz_type,
                    f.property_address,
@@ -1751,7 +1751,7 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
         <script>
         WITH all_rows AS (
             -- 应收侧（ACTIVE PERF_EXPECT）
-            SELECT CASE WHEN f.biz_type IN ('一手房','房产金融','家装荐客') THEN COALESCE(NULLIF(f.order_no,''), NULLIF(f.contract_no,'')) ELSE COALESCE(NULLIF(f.contract_no,''), NULLIF(f.order_no,'')) END AS biz_key,
+            SELECT CASE WHEN f.biz_type IN ('一手房','房产金融','家装荐客','金融') THEN COALESCE(NULLIF(f.order_no,''), NULLIF(f.contract_no,'')) ELSE COALESCE(NULLIF(f.contract_no,''), NULLIF(f.order_no,'')) END AS biz_key,
                    f.period AS period,
                    f.dept_id AS dept_id,
                    f.employee_id AS employee_id,
@@ -1772,7 +1772,7 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
               AND COALESCE(f.order_no, f.contract_no) IS NOT NULL
             UNION ALL
             -- 实收侧（拆表后 ACTIVE rd + rc；rd.employee_id 暂留空，按工号关联员工主数据）
-            SELECT CASE WHEN rc.biz_type IN ('一手房','房产金融','家装荐客') THEN COALESCE(NULLIF(rc.order_no,''), NULLIF(rc.contract_no,'')) ELSE COALESCE(NULLIF(rc.contract_no,''), NULLIF(rc.order_no,'')) END,
+            SELECT CASE WHEN rc.biz_type IN ('一手房','房产金融','家装荐客','金融') THEN COALESCE(NULLIF(rc.order_no,''), NULLIF(rc.contract_no,'')) ELSE COALESCE(NULLIF(rc.contract_no,''), NULLIF(rc.order_no,'')) END,
                    rd.period,
                    COALESCE(rd.dept_id, rc.dept_id),
                    e.employee_id,
@@ -1990,7 +1990,7 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
     @Select("""
         <script>
         WITH all_rows AS (
-            SELECT CASE WHEN f.biz_type IN ('一手房','房产金融','家装荐客') THEN COALESCE(NULLIF(f.order_no,''), NULLIF(f.contract_no,'')) ELSE COALESCE(NULLIF(f.contract_no,''), NULLIF(f.order_no,'')) END AS biz_key,
+            SELECT CASE WHEN f.biz_type IN ('一手房','房产金融','家装荐客','金融') THEN COALESCE(NULLIF(f.order_no,''), NULLIF(f.contract_no,'')) ELSE COALESCE(NULLIF(f.contract_no,''), NULLIF(f.order_no,'')) END AS biz_key,
                    f.period AS period,
                    f.dept_id AS dept_id,
                    f.employee_id AS employee_id,
@@ -2003,7 +2003,7 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
               AND f.fact_type = 'PERF_EXPECT'
               AND COALESCE(f.order_no, f.contract_no) IS NOT NULL
             UNION ALL
-            SELECT CASE WHEN rc.biz_type IN ('一手房','房产金融','家装荐客') THEN COALESCE(NULLIF(rc.order_no,''), NULLIF(rc.contract_no,'')) ELSE COALESCE(NULLIF(rc.contract_no,''), NULLIF(rc.order_no,'')) END,
+            SELECT CASE WHEN rc.biz_type IN ('一手房','房产金融','家装荐客','金融') THEN COALESCE(NULLIF(rc.order_no,''), NULLIF(rc.contract_no,'')) ELSE COALESCE(NULLIF(rc.contract_no,''), NULLIF(rc.order_no,'')) END,
                    rd.period,
                    COALESCE(rd.dept_id, rc.dept_id),
                    e.employee_id,
@@ -2675,7 +2675,7 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
                e.employee_code AS "employeeCode",
                d.dept_name AS "deptName",
                l.dept_id AS "deptId",
-               COUNT(DISTINCT CASE WHEN l.biz_type IN ('一手房','房产金融','家装荐客') THEN COALESCE(NULLIF(l.order_no,''), NULLIF(l.contract_no,'')) ELSE COALESCE(NULLIF(l.contract_no,''), NULLIF(l.order_no,'')) END) AS "contractCount",
+               COUNT(DISTINCT CASE WHEN l.biz_type IN ('一手房','房产金融','家装荐客','金融') THEN COALESCE(NULLIF(l.order_no,''), NULLIF(l.contract_no,'')) ELSE COALESCE(NULLIF(l.contract_no,''), NULLIF(l.order_no,'')) END) AS "contractCount",
                COALESCE(SUM(l.performance_amount), 0) AS "totalAmount"
         FROM labeled l
         LEFT JOIN pj_people_employee e ON e.employee_id = l.employee_id
@@ -2819,7 +2819,7 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
                e.employee_code AS "employeeCode",
                d.dept_name AS "deptName",
                o.dept_id AS "deptId",
-               COUNT(DISTINCT CASE WHEN o.biz_type IN ('一手房','房产金融','家装荐客') THEN COALESCE(NULLIF(o.order_no,''), NULLIF(o.contract_no,'')) ELSE COALESCE(NULLIF(o.contract_no,''), NULLIF(o.order_no,'')) END) AS "contractCount",
+               COUNT(DISTINCT CASE WHEN o.biz_type IN ('一手房','房产金融','家装荐客','金融') THEN COALESCE(NULLIF(o.order_no,''), NULLIF(o.contract_no,'')) ELSE COALESCE(NULLIF(o.contract_no,''), NULLIF(o.order_no,'')) END) AS "contractCount",
                COALESCE(SUM(o.performance_amount), 0) AS "totalAmount"
         FROM origin o
         LEFT JOIN pj_people_employee e ON e.employee_id = o.employee_id
