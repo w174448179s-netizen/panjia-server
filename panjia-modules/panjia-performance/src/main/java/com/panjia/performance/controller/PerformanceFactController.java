@@ -1,6 +1,7 @@
 package com.panjia.performance.controller;
 
 import cn.dev33.satoken.annotation.SaCheckPermission;
+import cn.dev33.satoken.stp.StpUtil;
 import com.panjia.contracts.dto.EmployeeMainDataDTO;
 import com.panjia.performance.domain.bo.ContractVoidBo;
 import com.panjia.performance.domain.bo.ManualOffsetBo;
@@ -83,6 +84,10 @@ public class PerformanceFactController extends BaseController {
     @SaCheckPermission("perf:fact:list")
     @GetMapping("/manage/contract/details")
     public R<List<PerformanceManageVo>> manageContractDetails(PerformanceManageContractDetailBo query) {
+        // 实收(PERF_REAL)明细仅对有实收调整按钮权限的角色开放，避免无该权限者绕过前端直接拉取
+        if ("PERF_REAL".equals(query.getFactType()) && !StpUtil.hasPermission("perf:received:adjust:add")) {
+            return R.ok(List.of());
+        }
         return R.ok(queryService.listManageDetailsByContractNos(query));
     }
 
