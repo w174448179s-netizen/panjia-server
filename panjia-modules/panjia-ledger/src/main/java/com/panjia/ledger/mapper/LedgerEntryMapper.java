@@ -249,37 +249,50 @@ public interface LedgerEntryMapper extends BaseMapperPlus<LedgerEntry, LedgerEnt
 
     /**
      * 总监工资按部门汇总（支出）；仅统计已计算及之后状态的批次。
-     * <p>口径：总监底薪（按有管辖店组的总监计）+ 各店组提成 + 个人业绩提成（commission_income），
-     * 合计后统一归集到总监所属部门（天街地产），不再按管辖店组分摊到各门店，报表中单独成行。</p>
+     * <p>口径与原“工资”中的总监处理一致，只是单独成行：底薪按管辖店组数平摊、店组提成计入对应店组；
+     * 个人业绩提成（commission_income）作为个人支出归总监所属部门（天街地产）。</p>
      */
     @Select("""
-        WITH director_rows AS (
+        WITH payroll_rows AS (
             SELECT COALESCE(NULLIF(d.base_salary, 0), 6000) AS base_salary,
                    COALESCE(d.commission_income, 0) AS commission_income,
-                   CASE WHEN d.director_store_items LIKE '[%'
-                        THEN d.director_store_items::jsonb ELSE '[]'::jsonb END AS items
+                   d.director_store_items
             FROM pj_payroll_detail d
             JOIN pj_payroll_batch b ON b.id = d.batch_id
             WHERE d.period = #{period}
               AND b.status IN ('已计算', '待审核', '已确认', '已锁定', '已发放')
               AND COALESCE(d.employee_role, '') = '总监'
-        ), director_base AS (
-            SELECT COALESCE(SUM(base_salary), 0) AS amount
-            FROM director_rows
-            WHERE jsonb_array_length(items) > 0
-        ), director_group_income AS (
-            SELECT COALESCE(SUM(COALESCE(NULLIF(it->>'income', '')::NUMERIC, 0)), 0) AS amount
-            FROM director_rows
-            CROSS JOIN LATERAL jsonb_array_elements(items) it
-        ), director_commission AS (
-            SELECT COALESCE(SUM(commission_income), 0) AS amount
-            FROM director_rows
+        ), director_items AS (
+            SELECT NULLIF(it->>'deptId', '')::BIGINT AS dept_id,
+                   COALESCE(NULLIF(it->>'income', '')::NUMERIC, 0) AS income,
+                   base_salary,
+                   jsonb_array_length(director_store_items::jsonb) AS group_count
+            FROM payroll_rows
+            CROSS JOIN LATERAL jsonb_array_elements(director_store_items::jsonb) it
+            WHERE director_store_items LIKE '[%'
+              AND jsonb_array_length(director_store_items::jsonb) > 0
+        ), director_alloc AS (
+            -- 各店组承担：底薪按管辖店组数平摊 + 本店组提成
+            SELECT dept_id,
+                   SUM(base_salary / group_count + income) AS amount
+            FROM director_items
+            WHERE dept_id IS NOT NULL
+            GROUP BY dept_id
+        ), director_personal AS (
+            -- 总监个人业绩提成（commission_income）= 总监个人支出，归总监所属部门（天街地产）
+            SELECT CAST(#{directorDeptId} AS BIGINT) AS dept_id,
+                   SUM(commission_income) AS amount
+            FROM payroll_rows
+            WHERE CAST(#{directorDeptId} AS BIGINT) IS NOT NULL
         )
-        SELECT CAST(#{directorDeptId} AS BIGINT) AS deptId,
-               (SELECT amount FROM director_base)
-                 + (SELECT amount FROM director_group_income)
-                 + (SELECT amount FROM director_commission) AS amount
-        WHERE CAST(#{directorDeptId} AS BIGINT) IS NOT NULL
+        SELECT dept_id AS deptId, SUM(amount) AS amount
+        FROM (
+            SELECT dept_id, amount FROM director_alloc
+            UNION ALL
+            SELECT dept_id, amount FROM director_personal
+        ) t
+        WHERE dept_id IS NOT NULL
+        GROUP BY dept_id
         """)
     List<DeptAmountDTO> sumDirectorPayrollByDept(@Param("period") String period,
                                                  @Param("directorDeptId") Long directorDeptId);

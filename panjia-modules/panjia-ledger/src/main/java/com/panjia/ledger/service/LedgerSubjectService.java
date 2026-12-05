@@ -29,7 +29,7 @@ public class LedgerSubjectService {
     public static final String DATA_SOURCE_MANUAL = "MANUAL";
     public static final String DATA_SOURCE_RECEIVED = "RECEIVED_DETAIL";
     public static final String DATA_SOURCE_PAYROLL = "PAYROLL_GROSS";
-    /** 总监工资：底薪/店组提成/个人业绩提成统一归集到总监所属部门，不再分摊到门店 */
+    /** 总监工资：沿用原分摊口径，单独成行展示（底薪按店组平摊、店组提成归各组、个人提成归天街地产） */
     public static final String DATA_SOURCE_PAYROLL_DIRECTOR = "PAYROLL_DIRECTOR";
     public static final String DATA_SOURCE_SOCIAL = "PAYROLL_SOCIAL";
     public static final String DATA_SOURCE_COMMERCIAL = "PAYROLL_COMMERCIAL_INSURANCE";
