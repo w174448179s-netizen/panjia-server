@@ -5,12 +5,16 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.panjia.common.datascope.PanjiaDataScopeResult;
 import com.panjia.contracts.constant.BizType;
+import com.panjia.contracts.port.ApprovalAction;
 import com.panjia.contracts.port.ApprovalPort;
 import com.panjia.contracts.port.ApprovalStartCmd;
+import com.panjia.ledger.domain.LedgerPayAccount;
 import com.panjia.ledger.domain.LedgerSubject;
 import com.panjia.ledger.domain.ReimburseApply;
 import com.panjia.ledger.domain.ReimburseItem;
 import com.panjia.ledger.dto.DeptRowDTO;
+import com.panjia.ledger.dto.ReimburseAuditBo;
+import com.panjia.ledger.dto.ReimbursePayAccountVO;
 import com.panjia.ledger.dto.MatchedBankRefVO;
 import com.panjia.ledger.dto.MyPayeeCardVO;
 import com.panjia.ledger.dto.ReimburseApplyVO;
@@ -76,6 +80,7 @@ public class ReimburseService {
     private final ReimburseLedgerService reimburseLedgerService;
     private final com.panjia.ledger.mapper.BankCorpStatementMapper bankCorpStatementMapper;
     private final com.panjia.ledger.mapper.BankCcbStatementMapper bankCcbStatementMapper;
+    private final com.panjia.ledger.mapper.LedgerPayAccountMapper payAccountMapper;
     private final ApprovalPort approvalPort;
 
     // ==================== 列表 / 详情 ====================
@@ -291,6 +296,102 @@ public class ReimburseService {
         log.info("[报销] 已撤回：applyNo={}, operatorId={}", apply.getApplyNo(), userId);
     }
 
+    // ==================== 总监审核 ====================
+
+    /**
+     * 总监审核可选付款账户：门店公户（按申请门店自动带出默认项）+ 建行私卡。
+     */
+    public List<ReimbursePayAccountVO> payAccountOptions(Long id) {
+        ReimburseApply apply = requireApply(id);
+        List<LedgerPayAccount> accounts = payAccountMapper.selectList(new LambdaQueryWrapper<LedgerPayAccount>()
+            .eq(LedgerPayAccount::getStatus, "0")
+            .orderByAsc(LedgerPayAccount::getSortOrder)
+            .orderByAsc(LedgerPayAccount::getId));
+        Long defaultDeptId = resolvePayAccountDeptId(apply.getDeptId(), accounts);
+        List<ReimbursePayAccountVO> result = new ArrayList<>(accounts.size());
+        boolean defaultAssigned = false;
+        for (LedgerPayAccount account : accounts) {
+            ReimbursePayAccountVO vo = new ReimbursePayAccountVO();
+            vo.setId(account.getId());
+            vo.setAccountType(account.getAccountType());
+            vo.setAccountName(account.getAccountName());
+            boolean isDefault = !defaultAssigned && defaultDeptId != null
+                && defaultDeptId.equals(account.getDeptId());
+            vo.setDefaultAccount(isDefault);
+            defaultAssigned = defaultAssigned || isDefault;
+            result.add(vo);
+        }
+        return result;
+    }
+
+    /** 总监审核：通过时必须指定付款账户；审核结果提交工作流 */
+    @Transactional(rollbackFor = Exception.class)
+    public void audit(Long id, ReimburseAuditBo bo, Long userId) {
+        ReimburseApply apply = requireApply(id);
+        if (!ReimburseApply.STATUS_SUBMITTED.equals(apply.getStatus())) {
+            throw new ServiceException("仅审批中的报销单可审核");
+        }
+        String action = StringUtils.trimToNull(bo.getAction());
+        if (!"PASS".equals(action) && !"REJECT".equals(action)) {
+            throw new ServiceException("审核结果不正确");
+        }
+        ApprovalAction approvalAction;
+        if ("PASS".equals(action)) {
+            if (bo.getPayAccountId() == null) {
+                throw new ServiceException("审核通过时请选择付款账户");
+            }
+            LedgerPayAccount account = payAccountMapper.selectById(bo.getPayAccountId());
+            if (account == null || !"0".equals(account.getStatus())) {
+                throw new ServiceException("付款账户不存在或已停用");
+            }
+            apply.setPaymentAccountType(account.getAccountType());
+            apply.setPaymentAccountName(account.getAccountName());
+            apply.setUpdateTime(LocalDateTime.now());
+            applyMapper.updateById(apply);
+            approvalAction = ApprovalAction.PASS;
+        } else {
+            approvalAction = ApprovalAction.REJECT;
+        }
+        boolean ok;
+        try {
+            ok = approvalPort.complete(BizType.REIMBURSE, id, approvalAction, bo.getComment());
+        } catch (Exception e) {
+            log.error("[报销] 总监审核办理异常：applyId={}", id, e);
+            throw new ServiceException("报销审核失败：{}", e.getMessage());
+        }
+        if (!ok) {
+            throw new ServiceException("报销审核失败：当前账号无权办理或任务已被处理");
+        }
+        log.info("[报销] 总监审核完成：applyNo={}, action={}, accountName={}, operatorId={}",
+            apply.getApplyNo(), action, apply.getPaymentAccountName(), userId);
+    }
+
+    /** 从申请部门向上查找已配置付款账户的门店部门 */
+    private Long resolvePayAccountDeptId(Long deptId, List<LedgerPayAccount> accounts) {
+        if (deptId == null) {
+            return null;
+        }
+        Set<Long> configured = accounts.stream()
+            .map(LedgerPayAccount::getDeptId)
+            .filter(Objects::nonNull)
+            .collect(Collectors.toSet());
+        if (configured.isEmpty()) {
+            return null;
+        }
+        Map<Long, Long> parents = ledgerEntryMapper.selectActiveDepts().stream()
+            .filter(d -> d.getParentId() != null)
+            .collect(Collectors.toMap(DeptRowDTO::getDeptId, DeptRowDTO::getParentId, (a, b) -> a));
+        Long current = deptId;
+        int guard = 0;
+        while (current != null && guard++ < 10) {
+            if (configured.contains(current)) {
+                return current;
+            }
+            current = parents.get(current);
+        }
+        return null;
+    }
+
     // ==================== 出纳确认转账 ====================
 
     @Transactional(rollbackFor = Exception.class)
@@ -299,7 +400,9 @@ public class ReimburseService {
         if (!ReimburseApply.STATUS_APPROVED.equals(apply.getStatus())) {
             throw new ServiceException("仅总监审核通过的报销单可确认转账");
         }
-        String accountType = bo.getPaymentAccountType();
+        // 总监审核已指定具体付款账户时，出纳只能按该账户付款，不可改选
+        String accountType = StringUtils.isNotBlank(apply.getPaymentAccountName())
+            ? apply.getPaymentAccountType() : bo.getPaymentAccountType();
         if (!ReimburseApply.PAY_ACCOUNT_CORP.equals(accountType)
             && !ReimburseApply.PAY_ACCOUNT_CCB.equals(accountType)) {
             throw new ServiceException("付款账户类型不正确");

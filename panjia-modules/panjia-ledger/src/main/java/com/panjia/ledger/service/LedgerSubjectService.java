@@ -29,6 +29,8 @@ public class LedgerSubjectService {
     public static final String DATA_SOURCE_MANUAL = "MANUAL";
     public static final String DATA_SOURCE_RECEIVED = "RECEIVED_DETAIL";
     public static final String DATA_SOURCE_PAYROLL = "PAYROLL_GROSS";
+    /** 总监工资：底薪/店组提成/个人业绩提成统一归集到总监所属部门，不再分摊到门店 */
+    public static final String DATA_SOURCE_PAYROLL_DIRECTOR = "PAYROLL_DIRECTOR";
     public static final String DATA_SOURCE_SOCIAL = "PAYROLL_SOCIAL";
     public static final String DATA_SOURCE_COMMERCIAL = "PAYROLL_COMMERCIAL_INSURANCE";
     public static final String DATA_SOURCE_DORMITORY = "PAYROLL_DORMITORY";
@@ -182,6 +184,7 @@ public class LedgerSubjectService {
         if (!DATA_SOURCE_MANUAL.equals(dataSource)
             && !DATA_SOURCE_RECEIVED.equals(dataSource)
             && !DATA_SOURCE_PAYROLL.equals(dataSource)
+            && !DATA_SOURCE_PAYROLL_DIRECTOR.equals(dataSource)
             && !DATA_SOURCE_SOCIAL.equals(dataSource)
             && !DATA_SOURCE_COMMERCIAL.equals(dataSource)
             && !DATA_SOURCE_DORMITORY.equals(dataSource)

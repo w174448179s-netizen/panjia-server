@@ -52,6 +52,9 @@ public class ReimburseApply implements Serializable {
     /** CORP=对公账户 / CCB=建行私卡 */
     private String paymentAccountType;
 
+    /** 总监审核指定的具体付款账户（花照天街公户 / 建设银行私卡等） */
+    private String paymentAccountName;
+
     private LocalDateTime paymentTime;
 
     /** 交易流水号（对公流水自动匹配依据） */

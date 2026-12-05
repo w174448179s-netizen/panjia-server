@@ -38,7 +38,7 @@ import java.util.stream.Collectors;
  *   <li>部门列 = 全部末级部门 + 总监所属部门（天街地产）；录在非末级部门的数据单列“未分配”。</li>
  *   <li>手工录入：生效期间与归属月相交即整笔计入（不按天折算），支出以负数展示。</li>
  *   <li>佣金收入：实收明细 ACTIVE + 实收申请 APPROVED，按明细部门（缺失时回退员工部门）汇总；总监个人实收业务归天街地产。</li>
- *   <li>工资：普通员工取应发大于 0 的 gross 合计；总监底薪按管辖店组数平摊、店组提成归各组，个人业绩提成（commission_income）作为个人支出归天街地产，支出负数展示。</li>
+ *   <li>工资：普通员工取应发大于 0 的 gross 合计；总监工资单独成行，底薪、店组提成与个人业绩提成合计后统一归天街地产，不再分摊到门店，支出负数展示。</li>
  *   <li>社保：薪酬配置 DEPT 政策 baseSocial（门店社保基数）× 该部门已配置缴社保的在职/兼职人数，另加管理层社保按管辖店组分摊，支出负数展示。</li>
  *   <li>商业保险：DEPT 政策 commercialStandard × 当月 COMMERCIAL=true 的在职/兼职人数；总监商业保险归天街地产，支出负数展示。</li>
  *   <li>宿舍费：当月 DORMITORY=true 员工的宿舍费合计（个人自定义金额优先，其次门店 dormStandard，再回退全局 dormitoryFee），支出负数展示。</li>
@@ -99,7 +99,11 @@ public class LedgerReportService {
                     addAmount(amounts, subject, row.getDeptId(), row.getAmount());
                 }
             } else if (LedgerSubjectService.DATA_SOURCE_PAYROLL.equals(subject.getDataSource())) {
-                for (DeptAmountDTO row : entryMapper.sumPayrollGrossByDept(period, periodStart, directorDeptId)) {
+                for (DeptAmountDTO row : entryMapper.sumPayrollGrossByDept(period, periodStart)) {
+                    addAmount(amounts, subject, row.getDeptId(), row.getAmount());
+                }
+            } else if (LedgerSubjectService.DATA_SOURCE_PAYROLL_DIRECTOR.equals(subject.getDataSource())) {
+                for (DeptAmountDTO row : entryMapper.sumDirectorPayrollByDept(period, directorDeptId)) {
                     addAmount(amounts, subject, row.getDeptId(), row.getAmount());
                 }
             } else if (LedgerSubjectService.DATA_SOURCE_SOCIAL.equals(subject.getDataSource())) {

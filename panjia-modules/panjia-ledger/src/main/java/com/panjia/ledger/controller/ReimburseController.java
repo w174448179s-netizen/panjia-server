@@ -5,7 +5,9 @@ import com.panjia.common.datascope.PanjiaDataScopeService;
 import com.panjia.ledger.dto.BankMatchCandidateVO;
 import com.panjia.ledger.dto.MyPayeeCardVO;
 import com.panjia.ledger.dto.ReimburseApplyVO;
+import com.panjia.ledger.dto.ReimburseAuditBo;
 import com.panjia.ledger.dto.ReimburseCreateBo;
+import com.panjia.ledger.dto.ReimbursePayAccountVO;
 import com.panjia.ledger.dto.ReimbursePaidBo;
 import com.panjia.ledger.dto.ReimburseQuery;
 import com.panjia.ledger.dto.ReimburseVoidBo;
@@ -72,6 +74,21 @@ public class ReimburseController {
     @PostMapping("/{id}/withdraw")
     public R<Void> withdraw(@PathVariable Long id) {
         reimburseService.withdraw(id, LoginHelper.getUserId());
+        return R.ok();
+    }
+
+    /** 总监审核可选付款账户（门店公户默认项 + 建行私卡） */
+    @SaCheckPermission("ledger:reimburse:list")
+    @GetMapping("/{id}/pay-accounts")
+    public R<List<ReimbursePayAccountVO>> payAccounts(@PathVariable Long id) {
+        return R.ok(reimburseService.payAccountOptions(id));
+    }
+
+    /** 总监审核：通过时必须指定付款账户 */
+    @SaCheckPermission("ledger:reimburse:audit")
+    @PostMapping("/{id}/audit")
+    public R<Void> audit(@PathVariable Long id, @Valid @RequestBody ReimburseAuditBo bo) {
+        reimburseService.audit(id, bo, LoginHelper.getUserId());
         return R.ok();
     }
 
