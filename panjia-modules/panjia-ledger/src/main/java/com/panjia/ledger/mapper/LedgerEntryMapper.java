@@ -535,15 +535,48 @@ public interface LedgerEntryMapper extends BaseMapperPlus<LedgerEntry, LedgerEnt
     List<DeptAmountDTO> sumDormitoryByDept(@Param("refDate") LocalDate refDate);
 
     /**
-     * 手工录入按科目+部门汇总；生效期间与归属月相交即整笔计入（不按天折算）。
+     * 手工录入按科目+部门汇总；生效期间与归属月相交即计入。
+     * <p>BR-005：房屋租金（ZC0203）按生效期间覆盖的月数均摊，每月只计入 amount/月数；
+     * 其它科目整笔计入（不按天折算）。</p>
      */
     @Select("""
-        SELECT e.subject_id AS subjectId, e.dept_id AS deptId, SUM(e.amount) AS amount
+        SELECT e.subject_id AS subjectId, e.dept_id AS deptId,
+               SUM(CASE WHEN s.subject_code = 'ZC0203' THEN
+                       e.amount / GREATEST(
+                           (EXTRACT(YEAR FROM e.end_date) * 12 + EXTRACT(MONTH FROM e.end_date))
+                         - (EXTRACT(YEAR FROM e.start_date) * 12 + EXTRACT(MONTH FROM e.start_date)) + 1,
+                           1)
+                   ELSE e.amount END) AS amount
         FROM pj_ledger_entry e
+        JOIN pj_ledger_subject s ON s.id = e.subject_id
         WHERE e.start_date <= #{periodEnd}
           AND e.end_date >= #{periodStart}
         GROUP BY e.subject_id, e.dept_id
         """)
     List<SubjectDeptAmountDTO> sumEntriesByPeriod(@Param("periodStart") LocalDate periodStart,
                                                   @Param("periodEnd") LocalDate periodEnd);
+
+    /**
+     * 部门收支表金额钻取（F-031）：查询某科目（末级）在某月、某部门下相交的收支登记。
+     * <p>deptId 为空时不过滤部门（用于“未分配”列）。</p>
+     */
+    @Select("""
+        <script>
+        SELECT e.id, e.subject_id AS subjectId, e.dept_id AS deptId, e.direction,
+               e.amount AS originalAmount, e.start_date AS startDate, e.end_date AS endDate,
+               COALESCE(e.source_type, 'MANUAL') AS sourceType,
+               e.source_serial_no AS sourceSerialNo, e.remark, e.create_time AS createTime
+        FROM pj_ledger_entry e
+        WHERE e.start_date &lt;= #{periodEnd}
+          AND e.end_date &gt;= #{periodStart}
+          AND e.subject_id = #{subjectId}
+          <if test="deptId != null">AND e.dept_id = #{deptId}</if>
+        ORDER BY e.create_time DESC, e.id DESC
+        </script>
+        """)
+    List<com.panjia.ledger.dto.LedgerDrilldownVO> selectDrilldownEntries(
+        @Param("periodStart") LocalDate periodStart,
+        @Param("periodEnd") LocalDate periodEnd,
+        @Param("subjectId") Long subjectId,
+        @Param("deptId") Long deptId);
 }

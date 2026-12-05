@@ -34,6 +34,10 @@ public class LedgerSubjectService {
     public static final String DATA_SOURCE_DORMITORY = "PAYROLL_DORMITORY";
     /** 宿舍收入：其他部门宿舍支出汇总到总监所属部门（天街地产） */
     public static final String DATA_SOURCE_DORMITORY_INCOME = "PAYROLL_DORMITORY_INCOME";
+    /** 老客户推荐奖：系统落账科目，展示但不计入成本（BR-003） */
+    public static final String DATA_SOURCE_REFERRAL = "REFERRAL";
+    /** 房屋租金科目编码：按月分摊计入部门收支表（BR-005） */
+    public static final String RENT_SUBJECT_CODE = "ZC0203";
     public static final int MAX_LEVEL = 4;
 
     private final LedgerSubjectMapper subjectMapper;

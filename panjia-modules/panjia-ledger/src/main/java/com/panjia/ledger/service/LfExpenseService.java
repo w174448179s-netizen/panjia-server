@@ -33,6 +33,9 @@ public class LfExpenseService {
     private static final String SOURCE_TYPE = "LF_STATEMENT";
     private static final String DEPARTMENT_INCOME_SUBJECT = "品效商圈权益";
 
+    /** 多组门店下无法按组分匹配、统一归到本店 A 组的费用项 */
+    private static final Set<String> STORE_LEVEL_FEES = Set.of("400话务费", "电子章", "品质保证金");
+
     private final LedgerSubjectMapper subjectMapper;
     private final LedgerEntryMapper entryMapper;
     private final LfStatementRowMapper rowMapper;
@@ -75,7 +78,8 @@ public class LfExpenseService {
 
     /**
      * 给费用行/部门收入匹配科目和归属组。
-     * <p>单组门店自动归到该组；多组门店为 PENDING，等待手工划归。</p>
+     * <p>单组门店自动归到该组；多组门店默认归到本店 A 组（如「花照云庭店A组」），
+     * 无 A 组时才进入 PENDING 等待手工划归。</p>
      */
     public void applyExpenseMeta(LfStatementRow row, List<LedgerSubject> subjects, List<DeptRowDTO> subtree) {
         boolean expense = "FEE".equals(row.getCategory());
@@ -103,10 +107,46 @@ public class LfExpenseService {
             }
         } else if ("MANUAL".equals(row.getAllocStatus()) && row.getExpenseDeptId() != null) {
             // 保留手工划归
+        } else if (income || isStoreLevelFee(row)) {
+            // 话务费/电子章/品质保证金/权益无法按组分匹配，统一归到本店 A 组
+            Long defaultGroupId = findDefaultGroup(row, subtree);
+            if (defaultGroupId != null) {
+                row.setExpenseDeptId(defaultGroupId);
+                row.setAllocStatus("AUTO");
+            } else {
+                row.setExpenseDeptId(null);
+                row.setAllocStatus("PENDING");
+            }
         } else {
             row.setExpenseDeptId(null);
             row.setAllocStatus("PENDING");
         }
+    }
+
+    private boolean isStoreLevelFee(LfStatementRow row) {
+        return STORE_LEVEL_FEES.contains(normalize(row.getBusinessDesc()));
+    }
+
+    /** 多组门店的默认归集组：本店 A 组（如「花照云庭店A组」），不存在时返回 null */
+    private Long findDefaultGroup(LfStatementRow row, List<DeptRowDTO> subtree) {
+        if (subtree == null || subtree.isEmpty()) {
+            return null;
+        }
+        String storeName = subtree.stream()
+            .filter(d -> d.getDeptId() != null && d.getDeptId().equals(row.getStoreDeptId()))
+            .map(DeptRowDTO::getDeptName)
+            .findFirst()
+            .orElse(row.getStoreName());
+        if (StringUtils.isBlank(storeName)) {
+            return null;
+        }
+        String targetName = storeName + "A组";
+        Set<Long> leafIds = new HashSet<>(leafDeptIds(subtree));
+        return subtree.stream()
+            .filter(d -> leafIds.contains(d.getDeptId()) && targetName.equals(d.getDeptName()))
+            .map(DeptRowDTO::getDeptId)
+            .findFirst()
+            .orElse(null);
     }
 
     private Long findDepartmentIncomeSubject() {

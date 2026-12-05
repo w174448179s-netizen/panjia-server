@@ -1935,9 +1935,12 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
                        <otherwise>ca.total_amount</otherwise>
                    </choose>
             FROM pj_commission_application ca
-            WHERE ca.period = fa."period"
-              AND ca.contract_no IN (fa."contractNo", fa."orderNo")
-            ORDER BY ca.id DESC
+            -- 结佣状态为合同级：结佣单期间（发起/结佣月）与本行事实期间（新签月/实收月）经常不同，
+            -- 不能按 ca.period = fa.period 匹配，否则已审批结佣的合同会显示未结佣（B-001）。
+            -- 已审批单优先，其次取最新单，保证「有已结佣记录即显示已结佣」。
+            WHERE ca.contract_no IN (fa."contractNo", fa."orderNo")
+            ORDER BY CASE WHEN ca.status IN ('APPROVED', 'LOCKED', 'CLOSED') THEN 0 ELSE 1 END,
+                     ca.id DESC
             LIMIT 1
         ) lc ON TRUE
         <where>
@@ -2041,19 +2044,18 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
               OR property_address ILIKE CONCAT('%', #{keyword}::text, '%')
             )
           </if>
+          <!-- 结佣筛选与列表同口径（合同级）：不按结佣单期间限制，存在任一已审批单即算已结佣 -->
           <if test="settled != null and settled == true">
             AND EXISTS (
               SELECT 1 FROM pj_commission_application ca
-              WHERE ca.period = all_rows.period
-                AND ca.contract_no IN (all_rows.contract_no, all_rows.order_no)
+              WHERE ca.contract_no IN (all_rows.contract_no, all_rows.order_no)
                 AND ca.status IN ('APPROVED', 'LOCKED', 'CLOSED')
             )
           </if>
           <if test="settled != null and settled == false">
             AND NOT EXISTS (
               SELECT 1 FROM pj_commission_application ca
-              WHERE ca.period = all_rows.period
-                AND ca.contract_no IN (all_rows.contract_no, all_rows.order_no)
+              WHERE ca.contract_no IN (all_rows.contract_no, all_rows.order_no)
                 AND ca.status IN ('APPROVED', 'LOCKED', 'CLOSED')
             )
           </if>
@@ -2476,13 +2478,15 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
         LEFT JOIN LATERAL (
             SELECT ci.id, ci.application_id
             FROM pj_commission_item ci
+            JOIN pj_commission_application ca0 ON ca0.id = ci.application_id
             WHERE ci.performance_fact_id = f.id
               AND ci.status <> 'REVERSED'
+              -- 仅审批通过（含锁定/关闭）的结佣单才算「已结算」，审批中的 PENDING 明细不算
+              AND ca0.status IN ('APPROVED', 'LOCKED', 'CLOSED')
             ORDER BY ci.id
             LIMIT 1
         ) ci ON TRUE
         LEFT JOIN pj_commission_application ca ON ca.id = ci.application_id
-                                              AND ca.status IN ('APPROVED', 'LOCKED', 'CLOSED')
         WHERE f.fact_status = 'ACTIVE'
           AND f.fact_type = 'PERF_EXPECT'
           AND (f.contract_no = #{bizNo} OR f.order_no = #{bizNo})

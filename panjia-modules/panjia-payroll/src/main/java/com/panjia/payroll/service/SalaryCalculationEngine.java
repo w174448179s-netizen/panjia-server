@@ -55,7 +55,7 @@ public class SalaryCalculationEngine {
         public Map<Long, BigDecimal> deptEmployerSocialTotal;
         /** deptId -> 门店社保基数（每人每月，DEPT 政策 baseSocial，用于社保业绩扣款展示） */
         public Map<Long, BigDecimal> deptSocialStandard;
-        /** deptId -> 门店计缴参保人数（非兼职+参保+个人社保比例>30%） */
+        /** deptId -> 门店计缴参保人数（非兼职+参保+个人社保比例>30%；店长本人及「不计入店长团队」员工不计入） */
         public Map<Long, Integer> deptInsuredCount;
         /** deptId -> 门店当月新签与结佣差额（门店月度配置，未配置=0，计薪基数直接扣减项） */
         public Map<Long, BigDecimal> deptDiffTotal;
@@ -64,7 +64,7 @@ public class SalaryCalculationEngine {
         // 店长团队提成用上方排除后口径；店长/总监同组数字允许不同，开关语义=只影响店长） =====
         /** deptId -> 组新签合计（原始，含被排除员工） */
         public Map<Long, BigDecimal> deptNewSignTotalRaw;
-        /** deptId -> 社保业绩扣款（原始人数口径） */
+        /** deptId -> 社保业绩扣款（原始人数口径：含「不计入店长团队」员工，但同样不含店长本人） */
         public Map<Long, BigDecimal> deptEmployerSocialTotalRaw;
         /** 算薪期间的规则快照（主快照） */
         public RuleService.ParsedSnapshot snapshot;
@@ -393,7 +393,7 @@ public class SalaryCalculationEngine {
 
                 // 团队提成 = (组新签合计 - 店长本人新签 - 组社保业绩扣款 - 新签与结佣差额) × teamRate
                 // 口径：团队业绩 = 店长所在组别新签合计，排除店长本人的新签（2026-10-12 改，不再归一到门店）
-                // 社保业绩扣款 = 组社保基数 × 组计缴参保人数（非兼职+参保+个人比例>30%）
+                // 社保业绩扣款 = 组社保基数 × 组计缴参保人数（非兼职+参保+个人比例>30%，店长本人不计入）
                 // 新签与结佣差额 = 组当月配置值（pj_payroll_dept_monthly_config）
                 BigDecimal teamRate = bd(rank.path("teamRate").asText("0.10"));
                 Long groupDeptId = emp.getDeptId();
@@ -467,7 +467,8 @@ public class SalaryCalculationEngine {
                 // 对齐天街工资表总监 sheet（每组一行：新签/社保/合计/跳点/提成金额，
                 // 提成金额汇总到第一行发工资）。
                 // 口径（2026-10-19）：「不计入店长团队」开关只影响店长团队提成，
-                // 总监管辖组跳点用原始口径（含被排除员工），同组数字与店长侧允许不同
+                // 总监管辖组跳点用原始口径（含被排除员工），同组数字与店长侧允许不同。
+                // 店长本人社保不计入任何团队业绩（2026-12 定稿，总监侧同样剔除）
                 Map<Long, BigDecimal> dirNewSign = input.deptNewSignTotalRaw != null
                     ? input.deptNewSignTotalRaw : input.deptNewSignTotal;
                 Map<Long, BigDecimal> dirSocialMap = input.deptEmployerSocialTotalRaw != null
@@ -1086,17 +1087,25 @@ public class SalaryCalculationEngine {
             && personalFee.multiply(HUNDRED).compareTo(baseSocial.multiply(THIRTY)) > 0;
     }
 
+    /**
+     * 是否店长（团队业绩归属人）：岗位含「店长」或职级 S 系。
+     * <p>店长本人的社保不计入任何团队业绩（店长/总监）的社保业绩扣款（2026-12 统一口径）。
+     */
+    static boolean isStoreManager(EmployeeSnapshot emp) {
+        String pos = emp.getPosition();
+        if (pos != null && pos.contains("店长")) return true;
+        String level = emp.getLevelCode();
+        return level != null && level.startsWith("S");
+    }
+
     private EmployeeRole resolveRole(EmployeeSnapshot emp) {
         String pos = emp.getPosition();
         if (pos != null) {
             if (pos.contains("总监")) return EmployeeRole.DIRECTOR;
-            if (pos.contains("店长")) return EmployeeRole.MANAGER;
         }
+        if (isStoreManager(emp)) return EmployeeRole.MANAGER;
         String level = emp.getLevelCode();
-        if (level != null) {
-            if (level.startsWith("S")) return EmployeeRole.MANAGER;
-            if ("D".equals(level)) return EmployeeRole.DIRECTOR;
-        }
+        if (level != null && "D".equals(level)) return EmployeeRole.DIRECTOR;
         return EmployeeRole.AGENT;
     }
 

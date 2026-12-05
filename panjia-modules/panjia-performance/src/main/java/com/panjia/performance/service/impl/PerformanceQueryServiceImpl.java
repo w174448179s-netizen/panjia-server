@@ -344,6 +344,13 @@ public class PerformanceQueryServiceImpl implements IPerformanceQueryService {
      * 否则拒绝；非经纪人角色（店长/总监/财务等）维持原有权责范围。
      */
     private void assertManageDetailInScope(List<PerformanceManageVo> rows) {
+        // 空结果不做权限拒绝：无数据 != 越权。
+        // 业绩调整弹窗会并行拉取新签(PERF_EXPECT)与实收(PERF_REAL)两份明细，
+        // 合同仅有新签、尚未产生实收时，实收那份为空；旧逻辑会误抛
+        // 「无权查看该合同业绩明细」导致该单无法调整（冲正只查新签，故不受影响）。
+        if (rows == null || rows.isEmpty()) {
+            return;
+        }
         try {
             PanjiaDataScopeResult scope = dataScopeService.resolve();
             if (scope.isUnrestricted()) {

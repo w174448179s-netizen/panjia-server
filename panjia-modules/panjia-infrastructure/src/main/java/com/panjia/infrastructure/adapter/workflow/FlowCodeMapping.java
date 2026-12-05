@@ -24,7 +24,11 @@ final class FlowCodeMapping {
         Map.entry(BizType.RATE_ADJUST, "rate_adjust_approval"),
         Map.entry(BizType.ATTENDANCE_RECTIFY, "attendance_rectify"),
         Map.entry(BizType.PERF_REFUND, "perf_refund"),
-        Map.entry(BizType.SELF_PURCHASE, "self_purchase_approval")
+        Map.entry(BizType.SELF_PURCHASE, "self_purchase_approval"),
+        Map.entry(BizType.REIMBURSE, "reimb_apply"),
+        Map.entry(BizType.REIMBURSE_VOID, "reimb_void"),
+        Map.entry(BizType.REFERRAL, "referral_apply"),
+        Map.entry(BizType.REFERRAL_VOID, "referral_void")
     );
 
     /** flowCode → bizType（事件转译用逆映射） */
@@ -39,7 +43,11 @@ final class FlowCodeMapping {
         Map.entry("rate_adjust_approval", BizType.RATE_ADJUST),
         Map.entry("attendance_rectify", BizType.ATTENDANCE_RECTIFY),
         Map.entry("perf_refund", BizType.PERF_REFUND),
-        Map.entry("self_purchase_approval", BizType.SELF_PURCHASE)
+        Map.entry("self_purchase_approval", BizType.SELF_PURCHASE),
+        Map.entry("reimb_apply", BizType.REIMBURSE),
+        Map.entry("reimb_void", BizType.REIMBURSE_VOID),
+        Map.entry("referral_apply", BizType.REFERRAL),
+        Map.entry("referral_void", BizType.REFERRAL_VOID)
     );
 
     private FlowCodeMapping() {

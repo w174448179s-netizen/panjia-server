@@ -121,6 +121,11 @@ public class SysMenuBo implements Serializable {
     private String ext;
 
     /**
+     * 是否需要二次密码（Y是 N否）
+     */
+    private String secondPwd;
+
+    /**
      * 备注
      */
     private String remark;

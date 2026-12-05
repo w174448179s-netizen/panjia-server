@@ -38,6 +38,11 @@ public class MetaVo {
     private String activeMenu;
 
     /**
+     * 进入该路由是否需要二次密码
+     */
+    private Boolean secondPwd;
+
+    /**
      * 构造路由显示信息。
      *
      * @param title 路由标题

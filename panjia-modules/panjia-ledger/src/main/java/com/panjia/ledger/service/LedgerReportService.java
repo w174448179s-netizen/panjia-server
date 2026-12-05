@@ -88,7 +88,8 @@ public class LedgerReportService {
         Map<Long, Map<Long, BigDecimal>> amounts = new HashMap<>();
         for (SubjectDeptAmountDTO row : entryMapper.sumEntriesByPeriod(periodStart, periodEnd)) {
             LedgerSubject subject = subjectMap.get(row.getSubjectId());
-            if (subject != null && LedgerSubjectService.DATA_SOURCE_MANUAL.equals(subject.getDataSource())) {
+            if (subject != null && (LedgerSubjectService.DATA_SOURCE_MANUAL.equals(subject.getDataSource())
+                || LedgerSubjectService.DATA_SOURCE_REFERRAL.equals(subject.getDataSource()))) {
                 addAmount(amounts, subject, row.getDeptId(), row.getAmount());
             }
         }
@@ -193,6 +194,63 @@ public class LedgerReportService {
         vo.setExpenseTotal(money(sum(expenseTotals)));
         vo.setProfitTotal(money(vo.getIncomeTotal().add(vo.getExpenseTotal())));
         return vo;
+    }
+
+    /**
+     * 部门收支表金额钻取（F-031）：返回该科目/部门/月份关联的收支登记明细。
+     * <p>房租按生效月数分摊后返回本月金额（BR-005）；deptId=-1 表示“未分配”列。</p>
+     */
+    @Transactional(readOnly = true)
+    public List<com.panjia.ledger.dto.LedgerDrilldownVO> drilldown(String period, Long subjectId, Long deptId) {
+        YearMonth ym = LedgerEntryService.parsePeriod(period);
+        LocalDate periodStart = ym.atDay(1);
+        LocalDate periodEnd = ym.atEndOfMonth();
+        LedgerSubject subject = subjectMapper.selectById(subjectId);
+        if (subject == null) {
+            throw new org.dromara.common.core.exception.ServiceException("科目不存在");
+        }
+        boolean unallocated = deptId != null && deptId == UNALLOCATED_ID;
+        List<com.panjia.ledger.dto.LedgerDrilldownVO> rows = entryMapper.selectDrilldownEntries(
+            periodStart, periodEnd, subjectId, unallocated ? null : deptId);
+        if (unallocated) {
+            Set<Long> leafIds = collectLeafDepts(entryMapper.selectActiveDepts()).stream()
+                .map(DeptRowDTO::getDeptId).collect(Collectors.toSet());
+            rows = rows.stream()
+                .filter(r -> r.getDeptId() == null || !leafIds.contains(r.getDeptId()))
+                .collect(Collectors.toList());
+        }
+        Map<Long, String> deptNames = entryMapper.selectActiveDepts().stream()
+            .collect(Collectors.toMap(DeptRowDTO::getDeptId, DeptRowDTO::getDeptName, (a, b) -> a));
+        boolean rent = LedgerSubjectService.RENT_SUBJECT_CODE.equals(subject.getSubjectCode());
+        for (com.panjia.ledger.dto.LedgerDrilldownVO row : rows) {
+            BigDecimal original = row.getOriginalAmount() == null ? BigDecimal.ZERO : row.getOriginalAmount();
+            BigDecimal allocated = original;
+            if (rent && row.getStartDate() != null && row.getEndDate() != null) {
+                long months = java.time.temporal.ChronoUnit.MONTHS.between(
+                    YearMonth.from(row.getStartDate()), YearMonth.from(row.getEndDate())) + 1;
+                allocated = original.divide(BigDecimal.valueOf(Math.max(months, 1)), 2, RoundingMode.HALF_UP);
+            }
+            row.setAmount(money(allocated));
+            row.setOriginalAmount(money(original));
+            row.setDeptName(row.getDeptId() == null ? UNALLOCATED_NAME
+                : deptNames.getOrDefault(row.getDeptId(), String.valueOf(row.getDeptId())));
+            row.setSourceLabel(sourceLabel(row.getSourceType()));
+        }
+        return rows;
+    }
+
+    private String sourceLabel(String sourceType) {
+        if (sourceType == null) {
+            return "手工录入";
+        }
+        return switch (sourceType) {
+            case "REIMBURSE" -> "报销";
+            case "REIMBURSE_FEE" -> "报销手续费";
+            case "REIMBURSE_VOID" -> "报销作废回冲";
+            case "REFERRAL" -> "老客户推荐奖";
+            case "REFERRAL_VOID" -> "推荐奖作废回冲";
+            default -> sourceType;
+        };
     }
 
     private List<LedgerSubject> loadSubjects() {
@@ -405,8 +463,11 @@ public class LedgerReportService {
                 BigDecimal[] values = valueMap.getOrDefault(s.getId(), zeroArray(directionTotals.length));
                 row.setValues(toList(values));
                 row.setTotal(money(sum(values)));
-                for (int i = 0; i < directionTotals.length && i < values.length; i++) {
-                    directionTotals[i] = directionTotals[i].add(values[i]);
+                // BR-003：老客户推荐奖展示但不计入成本合计
+                if (!LedgerSubjectService.DATA_SOURCE_REFERRAL.equals(s.getDataSource())) {
+                    for (int i = 0; i < directionTotals.length && i < values.length; i++) {
+                        directionTotals[i] = directionTotals[i].add(values[i]);
+                    }
                 }
             }
             rows.add(row);

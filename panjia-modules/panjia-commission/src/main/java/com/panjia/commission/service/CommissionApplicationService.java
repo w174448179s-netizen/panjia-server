@@ -2245,6 +2245,14 @@ public class CommissionApplicationService {
                         ? byKey.get(c.getOrderNo()) : null;
                     if (ps == null && StringUtils.isNotBlank(c.getContractNo())) {
                         ps = byKey.get(c.getContractNo());
+                        // 同合同不同订单（如二手合同衍生金融单）不得跨单借用期间汇总：
+                        // 否则行订单号会被替换成另一订单号，详情按「合同号+订单号」AND 查不到本单
+                        // （2026-12-02 合同 100012457752：二手单 11408920 借到金融单 240923153127400604104 汇总）
+                        if (ps != null && StringUtils.isNotBlank(app.getOrderNo())
+                            && StringUtils.isNotBlank(ps.getOrderNo())
+                            && !ps.getOrderNo().equals(app.getOrderNo())) {
+                            ps = null;
+                        }
                     }
                     if (ps != null) {
                         rowC = ps;

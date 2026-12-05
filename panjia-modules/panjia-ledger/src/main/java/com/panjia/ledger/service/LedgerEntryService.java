@@ -30,7 +30,8 @@ import java.util.stream.Collectors;
 
 /**
  * 部门收支录入服务。
- * <p>录入只允许发生在科目叶子节点与部门叶子节点；后台统一保存生效/失效日期（天）。</p>
+ * <p>录入只允许发生在科目叶子节点与部门叶子节点（根部门「天街地产」除外）；
+ * 后台统一保存生效/失效日期（天）。</p>
  */
 @Service
 @RequiredArgsConstructor
@@ -205,7 +206,10 @@ public class LedgerEntryService {
         }
     }
 
-    /** 部门必须是启用且无下级的叶子节点，避免报表无法归属 */
+    /**
+     * 部门必须是启用且无下级的叶子节点，避免报表无法归属；
+     * 根部门「天街地产」例外：报表为其单独成列，总部收支需要直接录在该部门。
+     */
     private void assertLeafDept(Long deptId) {
         List<DeptRowDTO> depts = entryMapper.selectActiveDepts();
         Map<Long, DeptRowDTO> map = depts.stream()
@@ -214,10 +218,11 @@ public class LedgerEntryService {
         if (dept == null) {
             throw new ServiceException("部门不存在或已停用");
         }
+        boolean isRootDept = dept.getParentId() != null && dept.getParentId() == 0L;
         Set<Long> parents = depts.stream()
             .map(DeptRowDTO::getParentId)
             .collect(Collectors.toSet());
-        if (parents.contains(deptId)) {
+        if (!isRootDept && parents.contains(deptId)) {
             throw new ServiceException("只能在末级部门录入");
         }
     }

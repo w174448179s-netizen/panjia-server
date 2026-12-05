@@ -75,4 +75,13 @@ public interface CommissionQueryPort {
      * @return 实收业绩事实列表（原样透传）
      */
     List<CommissionItemDTO> findRealFacts(String period, Long deptId);
+
+    /**
+     * 判断合同是否已有结佣审批通过（APPROVED/LOCKED）的申请单。
+     * <p>老客户推荐奖「结佣节点」支付触发用：合同结佣审批通过后方可推送出纳转账。
+     *
+     * @param contractNo 合同号
+     * @return true=存在已审批通过的结佣申请
+     */
+    boolean isContractCommissionApproved(String contractNo);
 }

@@ -34,6 +34,16 @@ public final class BizType {
     /** 自购单提成（经纪人自购，总监审批后该合同号结佣提点额外加成） */
     public static final String SELF_PURCHASE = "SELF_PURCHASE";
 
+    /** 报销申请（总监审核，通过后出纳转账并计入部门收支成本） */
+    public static final String REIMBURSE = "REIMBURSE";
+    /** 报销作废申请（总监审核，通过后回冲已计入成本） */
+    public static final String REIMBURSE_VOID = "REIMBURSE_VOID";
+
+    /** 老客户推荐奖申请（总监审核，支付节点到达后出纳转账） */
+    public static final String REFERRAL = "REFERRAL";
+    /** 老客户推荐奖作废申请（总监审核，通过后回冲） */
+    public static final String REFERRAL_VOID = "REFERRAL_VOID";
+
     private BizType() {
     }
 }
