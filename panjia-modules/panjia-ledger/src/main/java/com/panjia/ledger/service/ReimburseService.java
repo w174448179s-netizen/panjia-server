@@ -340,10 +340,7 @@ public class ReimburseService {
             if (bo.getPayAccountId() == null) {
                 throw new ServiceException("审核通过时请选择付款账户");
             }
-            LedgerPayAccount account = payAccountMapper.selectById(bo.getPayAccountId());
-            if (account == null || !"0".equals(account.getStatus())) {
-                throw new ServiceException("付款账户不存在或已停用");
-            }
+            LedgerPayAccount account = requireEnabledAccount(bo.getPayAccountId());
             apply.setPaymentAccountType(account.getAccountType());
             apply.setPaymentAccountName(account.getAccountName());
             apply.setUpdateTime(LocalDateTime.now());
@@ -364,6 +361,34 @@ public class ReimburseService {
         }
         log.info("[报销] 总监审核完成：applyNo={}, action={}, accountName={}, operatorId={}",
             apply.getApplyNo(), action, apply.getPaymentAccountName(), userId);
+    }
+
+    /**
+     * 工作流待办弹窗审核前保存付款账户。
+     * <p>只记录账户，不改变单据状态；真正的审批通过/驳回仍由工作流引擎办理。</p>
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public void saveAuditAccount(Long id, Long payAccountId) {
+        ReimburseApply apply = requireApply(id);
+        if (!ReimburseApply.STATUS_SUBMITTED.equals(apply.getStatus())) {
+            throw new ServiceException("仅审批中的报销单可选择付款账户");
+        }
+        LedgerPayAccount account = requireEnabledAccount(payAccountId);
+        apply.setPaymentAccountType(account.getAccountType());
+        apply.setPaymentAccountName(account.getAccountName());
+        apply.setUpdateTime(LocalDateTime.now());
+        applyMapper.updateById(apply);
+    }
+
+    private LedgerPayAccount requireEnabledAccount(Long payAccountId) {
+        if (payAccountId == null) {
+            throw new ServiceException("请选择付款账户");
+        }
+        LedgerPayAccount account = payAccountMapper.selectById(payAccountId);
+        if (account == null || !"0".equals(account.getStatus())) {
+            throw new ServiceException("付款账户不存在或已停用");
+        }
+        return account;
     }
 
     /** 从申请部门向上查找已配置付款账户的门店部门 */

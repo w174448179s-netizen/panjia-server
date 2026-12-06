@@ -95,5 +95,13 @@ public class LedgerPayAccountService {
         if (duplicate != null && duplicate > 0) {
             throw new ServiceException("付款账户名称已存在");
         }
+        if (bo.getDeptId() != null) {
+            Long deptUsed = payAccountMapper.selectCount(new LambdaQueryWrapper<LedgerPayAccount>()
+                .eq(LedgerPayAccount::getDeptId, bo.getDeptId())
+                .ne(bo.getId() != null, LedgerPayAccount::getId, bo.getId()));
+            if (deptUsed != null && deptUsed > 0) {
+                throw new ServiceException("该门店已配置付款账户，请直接编辑原账户");
+            }
+        }
     }
 }

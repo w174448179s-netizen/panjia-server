@@ -43,6 +43,11 @@ public class MetaVo {
     private Boolean secondPwd;
 
     /**
+     * 菜单 ID（前端请求头 X-Menu-Id 使用，用于按菜单解析数据权限）
+     */
+    private Long menuId;
+
+    /**
      * 构造路由显示信息。
      *
      * @param title 路由标题

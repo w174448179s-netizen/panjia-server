@@ -7,6 +7,7 @@ import com.panjia.ledger.dto.MyPayeeCardVO;
 import com.panjia.ledger.dto.ReimburseApplyVO;
 import com.panjia.ledger.dto.ReimburseAuditBo;
 import com.panjia.ledger.dto.ReimburseCreateBo;
+import com.panjia.ledger.dto.ReimbursePayAccountBo;
 import com.panjia.ledger.dto.ReimbursePayAccountVO;
 import com.panjia.ledger.dto.ReimbursePaidBo;
 import com.panjia.ledger.dto.ReimburseQuery;
@@ -82,6 +83,14 @@ public class ReimburseController {
     @GetMapping("/{id}/pay-accounts")
     public R<List<ReimbursePayAccountVO>> payAccounts(@PathVariable Long id) {
         return R.ok(reimburseService.payAccountOptions(id));
+    }
+
+    /** 工作流待办审核前保存付款账户（不改变单据状态，审批仍走工作流引擎） */
+    @SaCheckPermission("ledger:reimburse:audit")
+    @PostMapping("/{id}/audit-account")
+    public R<Void> saveAuditAccount(@PathVariable Long id, @Valid @RequestBody ReimbursePayAccountBo bo) {
+        reimburseService.saveAuditAccount(id, bo.getPayAccountId());
+        return R.ok();
     }
 
     /** 总监审核：通过时必须指定付款账户 */

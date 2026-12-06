@@ -27,4 +27,13 @@ public interface RoleService {
      */
     List<Long> selectRoleDeptIds(Long roleId);
 
+    /**
+     * 查询用户拥有的、且已授权指定菜单的角色 ID 列表。
+     *
+     * @param userId 用户 ID
+     * @param menuId 菜单 ID
+     * @return 角色 ID 列表；用户无此菜单授权时返回空列表
+     */
+    List<Long> selectRoleIdsByUserIdAndMenuId(Long userId, Long menuId);
+
 }

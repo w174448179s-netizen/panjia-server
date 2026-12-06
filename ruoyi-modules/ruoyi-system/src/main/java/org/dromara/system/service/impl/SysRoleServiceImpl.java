@@ -638,4 +638,35 @@ public class SysRoleServiceImpl implements ISysRoleService, RoleService {
             .toList();
     }
 
+    /**
+     * 查询用户拥有的、且已授权指定菜单的角色 ID 列表。
+     */
+    @Override
+    public List<Long> selectRoleIdsByUserIdAndMenuId(Long userId, Long menuId) {
+        if (ObjectUtil.isNull(userId) || ObjectUtil.isNull(menuId)) {
+            return Collections.emptyList();
+        }
+        List<Long> userRoleIds = userRoleMapper.lambda()
+            .select(SysUserRole::getRoleId)
+            .eq(SysUserRole::getUserId, userId)
+            .list()
+            .stream()
+            .map(SysUserRole::getRoleId)
+            .filter(ObjectUtil::isNotNull)
+            .toList();
+        if (userRoleIds.isEmpty()) {
+            return Collections.emptyList();
+        }
+        return roleMenuMapper.lambda()
+            .select(SysRoleMenu::getRoleId)
+            .eq(SysRoleMenu::getMenuId, menuId)
+            .in(SysRoleMenu::getRoleId, userRoleIds)
+            .list()
+            .stream()
+            .map(SysRoleMenu::getRoleId)
+            .filter(ObjectUtil::isNotNull)
+            .distinct()
+            .toList();
+    }
+
 }
