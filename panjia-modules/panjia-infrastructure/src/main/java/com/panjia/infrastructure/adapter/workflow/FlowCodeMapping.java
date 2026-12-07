@@ -28,7 +28,8 @@ final class FlowCodeMapping {
         Map.entry(BizType.REIMBURSE, "reimb_apply"),
         Map.entry(BizType.REIMBURSE_VOID, "reimb_void"),
         Map.entry(BizType.REFERRAL, "referral_apply"),
-        Map.entry(BizType.REFERRAL_VOID, "referral_void")
+        Map.entry(BizType.REFERRAL_VOID, "referral_void"),
+        Map.entry(BizType.LEDGER_CHECK, "ledger_check")
     );
 
     /** flowCode → bizType（事件转译用逆映射） */
@@ -47,7 +48,8 @@ final class FlowCodeMapping {
         Map.entry("reimb_apply", BizType.REIMBURSE),
         Map.entry("reimb_void", BizType.REIMBURSE_VOID),
         Map.entry("referral_apply", BizType.REFERRAL),
-        Map.entry("referral_void", BizType.REFERRAL_VOID)
+        Map.entry("referral_void", BizType.REFERRAL_VOID),
+        Map.entry("ledger_check", BizType.LEDGER_CHECK)
     );
 
     private FlowCodeMapping() {

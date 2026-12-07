@@ -44,6 +44,9 @@ public final class BizType {
     /** 老客户推荐奖作废申请（总监审核，通过后回冲） */
     public static final String REFERRAL_VOID = "REFERRAL_VOID";
 
+    /** 收支核对单（出纳提交，总监审核，通过后补齐部门收支成本） */
+    public static final String LEDGER_CHECK = "LEDGER_CHECK";
+
     private BizType() {
     }
 }
