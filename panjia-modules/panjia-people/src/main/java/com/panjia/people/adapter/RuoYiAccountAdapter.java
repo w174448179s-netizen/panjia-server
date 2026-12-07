@@ -7,6 +7,7 @@ import com.panjia.people.port.AccountPort;
 import com.panjia.people.port.PostRolePort;
 import lombok.RequiredArgsConstructor;
 import org.dromara.common.core.enums.UserStatus;
+import org.dromara.common.core.utils.StringUtils;
 import org.dromara.system.domain.SysPost;
 import org.dromara.system.domain.SysUser;
 import org.dromara.system.domain.SysUserPost;
@@ -15,6 +16,7 @@ import org.dromara.system.mapper.SysPostMapper;
 import org.dromara.system.mapper.SysUserMapper;
 import org.dromara.system.mapper.SysUserPostMapper;
 import org.dromara.system.mapper.SysUserRoleMapper;
+import org.dromara.system.service.ISysConfigService;
 import org.springframework.stereotype.Component;
 import org.springframework.util.CollectionUtils;
 
@@ -36,16 +38,19 @@ import java.util.Objects;
 @RequiredArgsConstructor
 public class RuoYiAccountAdapter implements AccountPort {
 
-    /** 新建员工账户的初始密码（HR 交付后由员工自行修改） */
-    private static final String DEFAULT_INITIAL_PASSWORD = "123456";
+    /** 参数管理中配置初始密码的键 */
+    private static final String INIT_PASSWORD_CONFIG_KEY = "sys.user.initPassword";
+
+    /** 参数未配置时的兜底初始密码 */
+    private static final String FALLBACK_INITIAL_PASSWORD = "123456";
 
     /**
-     * 初始密码 BCrypt 哈希（类加载时一次性计算）。
+     * 初始密码 BCrypt 哈希缓存（按参数值懒加载）。
      * <p>
      * BCrypt 单次约 60-100ms，员工导入 1000 人时逐次 hashpw 纯耗 1 分钟以上；
-     * 所有新建账户本就共享同一初始密码，复用同一哈希结果（同一 salt）无实际安全损失。
+     * 参数值不变时复用同一哈希结果，参数变更后自动重新计算。
      */
-    private static final String DEFAULT_INITIAL_PASSWORD_HASH = BCrypt.hashpw(DEFAULT_INITIAL_PASSWORD);
+    private volatile InitPasswordHash initPasswordHash;
 
     /** RuoYi 系统用户类型 */
     private static final String USER_TYPE_SYS = "sys_user";
@@ -55,6 +60,7 @@ public class RuoYiAccountAdapter implements AccountPort {
     private final SysUserRoleMapper sysUserRoleMapper;
     private final SysPostMapper sysPostMapper;
     private final PostRolePort postRolePort;
+    private final ISysConfigService configService;
 
     @Override
     public Long createUser(String username, String nickname, Long deptId, List<String> postNames) {
@@ -62,12 +68,36 @@ public class RuoYiAccountAdapter implements AccountPort {
         user.setUserName(username);
         user.setNickName(nickname);
         user.setDeptId(deptId);
-        user.setPassword(DEFAULT_INITIAL_PASSWORD_HASH);
+        user.setPassword(resolveInitialPasswordHash());
         user.setStatus(UserStatus.OK.getCode());
         user.setUserType(USER_TYPE_SYS);
         sysUserMapper.insert(user);
         rebuildPostsAndRoles(user.getUserId(), postNames);
         return user.getUserId();
+    }
+
+    /**
+     * 取参数管理中配置的初始密码并计算 BCrypt 哈希，参数值变化后自动重新计算。
+     *
+     * @return 初始密码哈希
+     */
+    private String resolveInitialPasswordHash() {
+        String password = configService.selectConfigByKey(INIT_PASSWORD_CONFIG_KEY);
+        if (StringUtils.isBlank(password)) {
+            password = FALLBACK_INITIAL_PASSWORD;
+        }
+        InitPasswordHash cached = initPasswordHash;
+        if (cached == null || !cached.password().equals(password)) {
+            cached = new InitPasswordHash(password, BCrypt.hashpw(password));
+            initPasswordHash = cached;
+        }
+        return cached.hash();
+    }
+
+    /**
+     * 初始密码明文与其 BCrypt 哈希的缓存快照。
+     */
+    private record InitPasswordHash(String password, String hash) {
     }
 
     @Override
