@@ -5,7 +5,6 @@ import com.panjia.common.datascope.PanjiaDataScopeService;
 import com.panjia.ledger.dto.BankMatchCandidateVO;
 import com.panjia.ledger.dto.MyPayeeCardVO;
 import com.panjia.ledger.dto.ReimburseApplyVO;
-import com.panjia.ledger.dto.ReimburseAuditBo;
 import com.panjia.ledger.dto.ReimburseCreateBo;
 import com.panjia.ledger.dto.ReimbursePayAccountBo;
 import com.panjia.ledger.dto.ReimbursePayAccountVO;
@@ -85,19 +84,10 @@ public class ReimburseController {
         return R.ok(reimburseService.payAccountOptions(id));
     }
 
-    /** 工作流待办审核前保存付款账户（不改变单据状态，审批仍走工作流引擎） */
-    @SaCheckPermission("ledger:reimburse:audit")
+    /** 工作流待办审核前保存付款账户（鉴权按当前待办办理人校验，审批仍走工作流引擎） */
     @PostMapping("/{id}/audit-account")
     public R<Void> saveAuditAccount(@PathVariable Long id, @Valid @RequestBody ReimbursePayAccountBo bo) {
         reimburseService.saveAuditAccount(id, bo.getPayAccountId());
-        return R.ok();
-    }
-
-    /** 总监审核：通过时必须指定付款账户 */
-    @SaCheckPermission("ledger:reimburse:audit")
-    @PostMapping("/{id}/audit")
-    public R<Void> audit(@PathVariable Long id, @Valid @RequestBody ReimburseAuditBo bo) {
-        reimburseService.audit(id, bo, LoginHelper.getUserId());
         return R.ok();
     }
 

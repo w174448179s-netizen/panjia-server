@@ -66,7 +66,8 @@ public class ReimburseLedgerService {
             entry.setAmount(item.getAmount().setScale(2, java.math.RoundingMode.HALF_UP));
             entry.setStartDate(ym.atDay(1));
             entry.setEndDate(ym.atEndOfMonth());
-            entry.setRemark(buildRemark("报销 " + apply.getApplyNo(), item.getRemark()));
+            entry.setRemark(buildRemark(null, apply.getPaymentAccountName(),
+                apply.getTransactionSerialNo(), item.getRemark()));
             entry.setSourceType(SOURCE_REIMBURSE);
             entry.setSourceSerialNo(apply.getApplyNo());
             entry.setCreateBy(apply.getApplicantId());
@@ -81,7 +82,7 @@ public class ReimburseLedgerService {
      * 手续费并入转账成本（BR-004）：累计同一报销单的已关联手续费，写入/更新一条手续费成本。
      */
     @Transactional(rollbackFor = Exception.class)
-    public void syncFee(Long reimburseId, BigDecimal totalFee, String remark) {
+    public void syncFee(Long reimburseId, BigDecimal totalFee) {
         if (reimburseId == null || totalFee == null || totalFee.signum() <= 0) {
             return;
         }
@@ -104,7 +105,8 @@ public class ReimburseLedgerService {
         YearMonth ym = YearMonth.from(date);
         if (existing != null) {
             existing.setAmount(totalFee.setScale(2, java.math.RoundingMode.HALF_UP));
-            existing.setRemark(buildRemark("报销手续费 " + apply.getApplyNo(), remark));
+            existing.setRemark(buildRemark("报销手续费", apply.getPaymentAccountName(),
+                apply.getTransactionSerialNo(), null));
             existing.setUpdateTime(LocalDateTime.now());
             entryMapper.updateById(existing);
             return;
@@ -117,7 +119,8 @@ public class ReimburseLedgerService {
         entry.setAmount(totalFee.setScale(2, java.math.RoundingMode.HALF_UP));
         entry.setStartDate(ym.atDay(1));
         entry.setEndDate(ym.atEndOfMonth());
-        entry.setRemark(buildRemark("报销手续费 " + apply.getApplyNo(), remark));
+        entry.setRemark(buildRemark("报销手续费", apply.getPaymentAccountName(),
+            apply.getTransactionSerialNo(), null));
         entry.setSourceType(SOURCE_REIMBURSE_FEE);
         entry.setSourceSerialNo(apply.getApplyNo());
         entry.setCreateBy(apply.getApplicantId());
@@ -140,7 +143,8 @@ public class ReimburseLedgerService {
             reversal.setAmount(original.getAmount().negate());
             reversal.setStartDate(original.getStartDate());
             reversal.setEndDate(original.getEndDate());
-            reversal.setRemark(buildRemark("报销作废回冲 " + apply.getApplyNo(), original.getRemark()));
+            reversal.setRemark(buildRemark("报销作废回冲", apply.getPaymentAccountName(),
+                apply.getTransactionSerialNo(), null));
             reversal.setSourceType(SOURCE_REIMBURSE_VOID);
             reversal.setSourceSerialNo(apply.getApplyNo());
             reversal.setCreateBy(apply.getVoidApplicantId());
@@ -151,8 +155,24 @@ public class ReimburseLedgerService {
         log.info("[报销作废回冲] applyNo={}, 回冲 {} 笔", apply.getApplyNo(), entries.size());
     }
 
-    private String buildRemark(String prefix, String detail) {
-        String remark = StringUtils.isBlank(detail) ? prefix : prefix + "｜" + detail;
+    /** 备注：付款账户 + 交易流水号（+ 可选前缀/明细），流水号不再重复写入“记账流水号”列 */
+    private String buildRemark(String prefix, String accountName, String serialNo, String detail) {
+        StringBuilder sb = new StringBuilder();
+        appendPart(sb, prefix);
+        appendPart(sb, StringUtils.isNotBlank(accountName) ? "付款账户 " + accountName.trim() : null);
+        appendPart(sb, StringUtils.isNotBlank(serialNo) ? "交易流水号 " + serialNo.trim() : null);
+        appendPart(sb, detail);
+        String remark = sb.toString();
         return remark.length() > 500 ? remark.substring(0, 500) : remark;
+    }
+
+    private void appendPart(StringBuilder sb, String part) {
+        if (StringUtils.isBlank(part)) {
+            return;
+        }
+        if (sb.length() > 0) {
+            sb.append("｜");
+        }
+        sb.append(part.trim());
     }
 }

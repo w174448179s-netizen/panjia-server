@@ -4,6 +4,8 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.panjia.ledger.domain.BankCcbStatement;
 import com.panjia.ledger.domain.BankCorpStatement;
 import com.panjia.ledger.domain.BankImportBatch;
+import com.panjia.ledger.domain.LedgerEntry;
+import com.panjia.ledger.domain.LedgerSubject;
 import com.panjia.ledger.domain.ReimburseApply;
 import com.panjia.ledger.dto.BankCcbExcelRow;
 import com.panjia.ledger.dto.BankCorpExcelRow;
@@ -11,6 +13,8 @@ import com.panjia.ledger.dto.BankImportResultVO;
 import com.panjia.ledger.mapper.BankCcbStatementMapper;
 import com.panjia.ledger.mapper.BankCorpStatementMapper;
 import com.panjia.ledger.mapper.BankImportBatchMapper;
+import com.panjia.ledger.mapper.LedgerEntryMapper;
+import com.panjia.ledger.mapper.LedgerSubjectMapper;
 import com.panjia.ledger.mapper.ReimburseApplyMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -21,9 +25,11 @@ import org.springframework.util.DigestUtils;
 
 import java.io.InputStream;
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.YearMonth;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -45,6 +51,14 @@ public class BankStatementImportService {
     public static final String BANK_CORP = "CORP";
     public static final String BANK_CCB = "CCB";
 
+    /** 银行手续费对方账户：命中后自动归集到「手续费」支出科目 */
+    private static final String FEE_COUNTERPARTY_ACCOUNT = "2017-C070470";
+    private static final String FEE_SUBJECT_NAME = "手续费";
+    private static final String FEE_SUBJECT_CODE = "ZC0212";
+    private static final String SOURCE_CORP_FEE = "BANK_CORP_FEE";
+    /** 对公流水匹配类型：部门费用支出 */
+    public static final String BIZ_TYPE_DEPT_EXPENSE = "DEPT_EXPENSE";
+
     private static final DateTimeFormatter PERIOD_FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM");
     private static final DateTimeFormatter SERIAL_DATE_FORMATTER = DateTimeFormatter.ofPattern("yyyyMMdd");
 
@@ -52,6 +66,9 @@ public class BankStatementImportService {
     private final BankCcbStatementMapper ccbMapper;
     private final BankImportBatchMapper batchMapper;
     private final ReimburseApplyMapper reimburseApplyMapper;
+    private final LedgerEntryMapper ledgerEntryMapper;
+    private final LedgerSubjectMapper ledgerSubjectMapper;
+    private final LfExpenseService lfExpenseService;
 
     // ==================== 对公账户流水 ====================
 
@@ -125,6 +142,7 @@ public class BankStatementImportService {
                     entity.setMatchStatus(BankCorpStatement.MATCH_UNMATCHED);
                 }
                 autoMatchCorp(entity);
+                bindDeptFee(entity, operatorId);
 
                 if (existing == null) {
                     entity.setCreateTime(LocalDateTime.now());
@@ -170,6 +188,108 @@ public class BankStatementImportService {
     /** 对公流水判重键：同一主机交易流水号可对应主交易与手续费多行，按「流水号+摘要」区分。 */
     private String buildCorpDedupKey(String statementNo, String summary) {
         return statementNo + "|" + StringUtils.trimToEmpty(summary);
+    }
+
+    // ==================== 部门费用支出绑定 ====================
+
+    /** 手续费流水的部门收支幂等键（同一流水号+摘要固定映射到一条分录） */
+    public static String feeEntrySerialNo(String statementNo, String summary) {
+        String raw = StringUtils.trimToEmpty(statementNo) + "|" + StringUtils.trimToEmpty(summary);
+        return "CORP-" + DigestUtils.md5DigestAsHex(raw.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * 对方账户为 {@link #FEE_COUNTERPARTY_ACCOUNT} 的支出流水，自动归集到「手续费」支出科目，
+     * 按门店默认末级组写入部门收支，并把流水标记为「部门费用支出」已匹配。
+     */
+    private void bindDeptFee(BankCorpStatement entity, Long operatorId) {
+        boolean isFee = FEE_COUNTERPARTY_ACCOUNT.equals(StringUtils.trimToEmpty(entity.getCounterpartyAccount()));
+        if (!isFee) {
+            return;
+        }
+        String serial = feeEntrySerialNo(entity.getStatementNo(), entity.getSummary());
+        BigDecimal expense = entity.getExpenseAmount();
+        LedgerEntry existing = ledgerEntryMapper.selectOne(new LambdaQueryWrapper<LedgerEntry>()
+            .eq(LedgerEntry::getSourceType, SOURCE_CORP_FEE)
+            .eq(LedgerEntry::getSourceSerialNo, serial)
+            .last("limit 1"));
+        if (expense == null || expense.signum() <= 0) {
+            // 手续费账户出现非支出行（如退费）时，移除原自动分录
+            if (existing != null) {
+                ledgerEntryMapper.deleteById(existing.getId());
+            }
+            return;
+        }
+        Long subjectId = resolveFeeSubjectId();
+        if (subjectId == null) {
+            log.warn("[对公流水导入] 未找到「{}」支出科目，流水 {} 未归集部门费用支出",
+                FEE_SUBJECT_NAME, entity.getStatementNo());
+            return;
+        }
+        Long deptId = lfExpenseService.resolveDefaultExpenseDeptId(entity.getStoreDeptId());
+        if (deptId == null) {
+            log.warn("[对公流水导入] 门店 {} 没有可用末级部门，流水 {} 未归集部门费用支出",
+                entity.getStoreDeptId(), entity.getStatementNo());
+            return;
+        }
+        LocalDateTime now = LocalDateTime.now();
+        YearMonth ym = YearMonth.from(entity.getTransactionTime());
+        LedgerEntry entry = existing == null ? new LedgerEntry() : existing;
+        entry.setSubjectId(subjectId);
+        entry.setDeptId(deptId);
+        entry.setDirection("EXPENSE");
+        entry.setAmount(expense.setScale(2, RoundingMode.HALF_UP));
+        entry.setStartDate(ym.atDay(1));
+        entry.setEndDate(ym.atEndOfMonth());
+        entry.setRemark(buildFeeRemark(entity));
+        entry.setSourceType(SOURCE_CORP_FEE);
+        entry.setSourceSerialNo(serial);
+        entry.setUpdateTime(now);
+        if (existing == null) {
+            entry.setCreateBy(operatorId);
+            entry.setCreateTime(now);
+            ledgerEntryMapper.insert(entry);
+        } else {
+            ledgerEntryMapper.updateById(entry);
+        }
+
+        // 标记流水已匹配为部门费用支出（matchBizId 记录手续费科目）
+        entity.setMatchStatus(BankCorpStatement.MATCH_MATCHED);
+        entity.setMatchBizType(BIZ_TYPE_DEPT_EXPENSE);
+        entity.setMatchBizId(subjectId);
+        entity.setMatchTime(now);
+        log.info("[对公流水导入] 手续费归集：statementNo={}, storeDeptId={}, deptId={}, amount={}",
+            entity.getStatementNo(), entity.getStoreDeptId(), deptId, entry.getAmount());
+    }
+
+    /** 取启用状态的「手续费」支出科目，优先使用内置编码 ZC0212 */
+    private Long resolveFeeSubjectId() {
+        List<LedgerSubject> subjects = ledgerSubjectMapper.selectList(new LambdaQueryWrapper<LedgerSubject>()
+            .eq(LedgerSubject::getDirection, "EXPENSE")
+            .eq(LedgerSubject::getSubjectName, FEE_SUBJECT_NAME)
+            .eq(LedgerSubject::getStatus, "0"));
+        if (subjects.isEmpty()) {
+            return null;
+        }
+        return subjects.stream()
+            .filter(s -> FEE_SUBJECT_CODE.equals(s.getSubjectCode()))
+            .map(LedgerSubject::getId)
+            .findFirst()
+            .orElse(subjects.get(0).getId());
+    }
+
+    /** 手续费分录备注：对方账户 + 交易流水号 + 银行摘要 */
+    private String buildFeeRemark(BankCorpStatement entity) {
+        StringBuilder sb = new StringBuilder("对公流水手续费");
+        sb.append("｜对方账户 ").append(FEE_COUNTERPARTY_ACCOUNT);
+        if (StringUtils.isNotBlank(entity.getStatementNo())) {
+            sb.append("｜交易流水号 ").append(entity.getStatementNo().trim());
+        }
+        if (StringUtils.isNotBlank(entity.getSummary())) {
+            sb.append("｜").append(entity.getSummary().trim());
+        }
+        String remark = sb.toString();
+        return remark.length() > 500 ? remark.substring(0, 500) : remark;
     }
 
     // ==================== 建行私卡流水 ====================

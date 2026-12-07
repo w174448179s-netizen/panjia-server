@@ -91,6 +91,9 @@ public class ReferralApply implements Serializable {
     /** 总监审核选择：CORP=对公账户 / CCB=建行私卡 */
     private String paymentAccountType;
 
+    /** 总监审核选择的具体付款账户名称（如 花照天街公户 / 建设银行私卡） */
+    private String paymentAccountName;
+
     private LocalDateTime paymentTime;
 
     /** 转账交易流水号（对公流水自动匹配依据） */

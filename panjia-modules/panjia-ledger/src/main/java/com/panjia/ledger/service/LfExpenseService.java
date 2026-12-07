@@ -149,6 +149,45 @@ public class LfExpenseService {
             .orElse(null);
     }
 
+    /**
+     * 门店级费用的默认归属部门：仅一个末级组时归该组；多组时归本店 A 组，
+     * 无 A 组时取第一个末级组；门店下暂无组时归门店本身。
+     */
+    public Long resolveDefaultExpenseDeptId(Long storeDeptId) {
+        if (storeDeptId == null) {
+            return null;
+        }
+        List<DeptRowDTO> subtree = loadSubtree(storeDeptId);
+        if (subtree == null || subtree.isEmpty()) {
+            return storeDeptId;
+        }
+        List<Long> leaves = leafDeptIds(subtree);
+        if (leaves.isEmpty()) {
+            return storeDeptId;
+        }
+        if (leaves.size() == 1) {
+            return leaves.get(0);
+        }
+        String storeName = subtree.stream()
+            .filter(d -> d.getDeptId() != null && d.getDeptId().equals(storeDeptId))
+            .map(DeptRowDTO::getDeptName)
+            .findFirst()
+            .orElse(null);
+        if (StringUtils.isNotBlank(storeName)) {
+            String targetName = storeName + "A组";
+            Set<Long> leafIds = new HashSet<>(leaves);
+            Long defaultGroupId = subtree.stream()
+                .filter(d -> leafIds.contains(d.getDeptId()) && targetName.equals(d.getDeptName()))
+                .map(DeptRowDTO::getDeptId)
+                .findFirst()
+                .orElse(null);
+            if (defaultGroupId != null) {
+                return defaultGroupId;
+            }
+        }
+        return leaves.get(0);
+    }
+
     private Long findDepartmentIncomeSubject() {
         LedgerSubject subject = subjectMapper.selectOne(new LambdaQueryWrapper<LedgerSubject>()
             .eq(LedgerSubject::getDirection, "INCOME")

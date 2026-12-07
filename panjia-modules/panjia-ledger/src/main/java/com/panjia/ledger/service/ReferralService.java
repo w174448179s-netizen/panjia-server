@@ -11,11 +11,12 @@ import com.panjia.contracts.port.ApprovalPort;
 import com.panjia.contracts.port.ApprovalStartCmd;
 import com.panjia.contracts.port.CommissionPerformanceQueryPort;
 import com.panjia.contracts.port.CommissionQueryPort;
+import com.panjia.ledger.domain.LedgerPayAccount;
 import com.panjia.ledger.domain.ReferralApply;
 import com.panjia.ledger.dto.DeptRowDTO;
 import com.panjia.ledger.dto.MatchedBankRefVO;
+import com.panjia.ledger.dto.ReimbursePayAccountVO;
 import com.panjia.ledger.dto.ReferralApplyVO;
-import com.panjia.ledger.dto.ReferralAuditBo;
 import com.panjia.ledger.dto.ReferralContractCheckVO;
 import com.panjia.ledger.dto.ReferralCreateBo;
 import com.panjia.ledger.dto.ReferralPaidBo;
@@ -53,8 +54,8 @@ import java.util.stream.Collectors;
 
 /**
  * 老客户推荐奖服务（F-020 发起 / F-021 作废）。
- * <p>流程：发起（合同须在新签业绩中，或补录新签业绩）→ 总监审核（选择付款账户）→
- * 支付节点到达系统推送 → 出纳转账附图并确认 → 同步部门收支（不计入成本 BR-003）→
+ * <p>流程：发起（合同须在新签业绩中，或补录新签业绩）→ 总监审核 →
+ * 出纳转账附图并确认 → 同步部门收支（不计入成本 BR-003）→
  * 转给店长的由店长上传转账记录。作废需总监再次审核。</p>
  */
 @Slf4j
@@ -72,6 +73,11 @@ public class ReferralService {
     private static final String WF_TERMINATION = "termination";
     private static final String WF_CANCEL = "cancel";
 
+    /** 支付节点（系统等待节点，总监审核通过后停留于此，节点到达后自动进入出纳转账） */
+    private static final String NODE_PAY_NODE = "rfa_paynode";
+    /** 出纳转账工作流节点 */
+    private static final String NODE_CASHIER = "rfa_cashier";
+
     private final ReferralApplyMapper applyMapper;
     private final LedgerEntryMapper ledgerEntryMapper;
     private final BankCorpStatementMapper bankCorpStatementMapper;
@@ -79,6 +85,7 @@ public class ReferralService {
     private final CommissionPerformanceQueryPort performanceQueryPort;
     private final CommissionQueryPort commissionQueryPort;
     private final ReferralLedgerService referralLedgerService;
+    private final LedgerPayAccountService payAccountService;
     private final ApprovalPort approvalPort;
 
     // ==================== 列表 / 详情 ====================
@@ -295,42 +302,33 @@ public class ReferralService {
 
     // ==================== 总监审核 ====================
 
+    /**
+     * 总监审核可选付款账户：门店公户（按申请门店自动带出默认项）+ 建行私卡。
+     */
+    public List<ReimbursePayAccountVO> payAccountOptions(Long id) {
+        ReferralApply apply = requireApply(id);
+        return payAccountService.selectableAccounts(apply.getDeptId());
+    }
+
+    /**
+     * 工作流待办弹窗审核前保存付款账户。
+     * <p>只记录账户，不改变单据状态；真正的审批通过/驳回仍由工作流引擎办理。
+     * 鉴权按“当前登录人是否为本单当前待办办理人”校验。</p>
+     */
     @Transactional(rollbackFor = Exception.class)
-    public void audit(Long id, ReferralAuditBo bo, Long userId) {
+    public void saveAuditAccount(Long id, Long payAccountId) {
         ReferralApply apply = requireApply(id);
         if (!ReferralApply.STATUS_SUBMITTED.equals(apply.getStatus())) {
-            throw new ServiceException("仅审批中的推荐奖可审核");
+            throw new ServiceException("仅审批中的推荐奖可选择付款账户");
         }
-        String action = StringUtils.trimToNull(bo.getAction());
-        if (!"PASS".equals(action) && !"REJECT".equals(action)) {
-            throw new ServiceException("审核结果不正确");
+        if (!approvalPort.isMyTask(BizType.REFERRAL, id)) {
+            throw new ServiceException("当前账号无权办理该推荐奖");
         }
-        ApprovalAction approvalAction;
-        if ("PASS".equals(action)) {
-            String accountType = bo.getPaymentAccountType();
-            if (!ReferralApply.PAY_ACCOUNT_CORP.equals(accountType)
-                && !ReferralApply.PAY_ACCOUNT_CCB.equals(accountType)) {
-                throw new ServiceException("审核通过时请选择付款账户（对公账户 / 建行私卡）");
-            }
-            apply.setPaymentAccountType(accountType);
-            apply.setUpdateTime(LocalDateTime.now());
-            applyMapper.updateById(apply);
-            approvalAction = ApprovalAction.PASS;
-        } else {
-            approvalAction = ApprovalAction.REJECT;
-        }
-        boolean ok;
-        try {
-            ok = approvalPort.complete(BizType.REFERRAL, id, approvalAction, bo.getComment());
-        } catch (Exception e) {
-            log.error("[推荐奖] 审核办理异常：applyId={}", id, e);
-            throw new ServiceException("推荐奖审核失败：{}", e.getMessage());
-        }
-        if (!ok) {
-            throw new ServiceException("推荐奖审核失败：当前账号无权办理或任务已被处理");
-        }
-        log.info("[推荐奖] 总监审核完成：applyNo={}, action={}, accountType={}, operatorId={}",
-            apply.getApplyNo(), action, bo.getPaymentAccountType(), userId);
+        LedgerPayAccount account = payAccountService.requireEnabledAccount(payAccountId);
+        apply.setPaymentAccountType(account.getAccountType());
+        apply.setPaymentAccountName(account.getAccountName());
+        apply.setUpdateTime(LocalDateTime.now());
+        applyMapper.updateById(apply);
     }
 
     // ==================== 出纳确认转账 ====================
@@ -339,26 +337,32 @@ public class ReferralService {
     public void confirmPaid(Long id, ReferralPaidBo bo, Long userId) {
         ReferralApply apply = requireApply(id);
         if (!ReferralApply.STATUS_APPROVED.equals(apply.getStatus())) {
-            throw new ServiceException("仅支付节点已到达、待转账的推荐奖可确认转账");
+            throw new ServiceException("仅总监审核通过、待转账的推荐奖可确认转账");
         }
-        String accountType = bo.getPaymentAccountType();
+        // 总监审核已指定具体付款账户时，出纳只能按该账户付款，不可改选
+        String accountType = StringUtils.isNotBlank(apply.getPaymentAccountName())
+            ? apply.getPaymentAccountType() : bo.getPaymentAccountType();
         if (!ReferralApply.PAY_ACCOUNT_CORP.equals(accountType)
             && !ReferralApply.PAY_ACCOUNT_CCB.equals(accountType)) {
             throw new ServiceException("付款账户类型不正确");
         }
-        if (StringUtils.isNotBlank(apply.getPaymentAccountType())
-            && !apply.getPaymentAccountType().equals(accountType)) {
-            throw new ServiceException("付款账户已由总监审核指定，请按指定账户转账");
-        }
         String serialNo = StringUtils.trimToNull(bo.getTransactionSerialNo());
-        if (ReferralApply.PAY_ACCOUNT_CORP.equals(accountType) && serialNo == null) {
-            throw new ServiceException("对公账户转账请填写交易流水号");
+        if (serialNo == null) {
+            throw new ServiceException("请填写转账交易流水号");
+        }
+        // 出纳直接选择账户类型时，补全该门店对应的具体付款账户名称，避免台账只显示“对公账户”
+        if (StringUtils.isBlank(apply.getPaymentAccountName())) {
+            apply.setPaymentAccountName(payAccountService.resolveAccountName(apply.getDeptId(), accountType));
+        }
+        String voucherOssIds = StringUtils.trimToNull(bo.getVoucherOssIds());
+        if (voucherOssIds == null) {
+            throw new ServiceException("请上传转账凭证（需体现交易流水号）");
         }
         LocalDateTime paymentTime = bo.getPaymentTime() != null ? bo.getPaymentTime() : LocalDateTime.now();
         apply.setPaymentAccountType(accountType);
         apply.setPaymentTime(paymentTime);
         apply.setTransactionSerialNo(serialNo);
-        apply.setVoucherOssIds(StringUtils.trimToNull(bo.getVoucherOssIds()));
+        apply.setVoucherOssIds(voucherOssIds);
         if (StringUtils.isNotBlank(bo.getRemark())) {
             apply.setRemark(bo.getRemark().trim());
         }
@@ -373,8 +377,65 @@ public class ReferralService {
             bankCorpStatementMapper.markMatchedBySerialAndBiz(serialNo, "REFERRAL", apply.getId(),
                 LocalDateTime.now());
         }
+        // 办理工作流出纳转账节点（老数据无进行中实例时自动跳过）
+        completeCashierNode(apply);
         log.info("[推荐奖] 出纳确认转账：applyNo={}, accountType={}, serialNo={}, operatorId={}",
             apply.getApplyNo(), accountType, serialNo, userId);
+    }
+
+    /** 总监审核通过、进入支付节点等待：记录审核人并置为“待支付节点”。 */
+    @Transactional(rollbackFor = Exception.class)
+    public void handlePayNodeTaskCreated(Long id, String handler) {
+        ReferralApply apply = requireApply(id);
+        if (!ReferralApply.STATUS_SUBMITTED.equals(apply.getStatus())) {
+            log.info("[推荐奖] 支付节点任务生成，状态不匹配，跳过：applyNo={}, status={}",
+                apply.getApplyNo(), apply.getStatus());
+            return;
+        }
+        apply.setStatus(ReferralApply.STATUS_WAIT_PAY_NODE);
+        apply.setApproverId(parseUserId(handler));
+        apply.setApproveTime(LocalDateTime.now());
+        apply.setUpdateTime(LocalDateTime.now());
+        applyMapper.updateById(apply);
+        log.info("[推荐奖] 总监审核通过，进入支付节点等待：applyNo={}, nodeType={}",
+            apply.getApplyNo(), apply.getPaymentNodeType());
+    }
+
+    /** 支付节点到达、生成出纳转账任务：置为“待转账”。 */
+    @Transactional(rollbackFor = Exception.class)
+    public void handleCashierTaskCreated(Long id, String handler) {
+        ReferralApply apply = requireApply(id);
+        if (ReferralApply.STATUS_APPROVED.equals(apply.getStatus())
+            || ReferralApply.STATUS_PAID.equals(apply.getStatus())) {
+            return;
+        }
+        if (!ReferralApply.STATUS_SUBMITTED.equals(apply.getStatus())
+            && !ReferralApply.STATUS_WAIT_PAY_NODE.equals(apply.getStatus())) {
+            log.info("[推荐奖] 出纳任务生成，状态不匹配，跳过：applyNo={}, status={}",
+                apply.getApplyNo(), apply.getStatus());
+            return;
+        }
+        apply.setStatus(ReferralApply.STATUS_APPROVED);
+        if (apply.getNodeReachedTime() == null) {
+            apply.setNodeReachedTime(LocalDateTime.now());
+        }
+        apply.setUpdateTime(LocalDateTime.now());
+        applyMapper.updateById(apply);
+        log.info("[推荐奖] 总监审核通过，进入出纳转账：applyNo={}", apply.getApplyNo());
+    }
+
+    /** 将当前工作流的出纳转账节点办理完成；无出纳节点实例（历史数据）时直接返回。 */
+    private void completeCashierNode(ReferralApply apply) {
+        Long id = apply.getId();
+        String node = approvalPort.currentNodeCode(BizType.REFERRAL, id);
+        if (!NODE_CASHIER.equals(node)) {
+            return;
+        }
+        boolean completed = approvalPort.completeAsSys(
+            BizType.REFERRAL, id, ApprovalAction.PASS, "出纳已转账");
+        if (!completed) {
+            throw new ServiceException("出纳转账节点办理失败，请稍后重试");
+        }
     }
 
     /** 转给店长的推荐奖：店长上传转账记录。 */
@@ -402,7 +463,7 @@ public class ReferralService {
         if (!ReferralApply.STATUS_WAIT_PAY_NODE.equals(apply.getStatus())
             && !ReferralApply.STATUS_APPROVED.equals(apply.getStatus())
             && !ReferralApply.STATUS_PAID.equals(apply.getStatus())) {
-            throw new ServiceException("仅待支付节点、待转账或已转账的推荐奖可申请作废");
+            throw new ServiceException("仅待转账或已转账的推荐奖可申请作废");
         }
         apply.setStatusBeforeVoid(apply.getStatus());
         apply.setStatus(ReferralApply.STATUS_VOID_SUBMITTED);
@@ -498,6 +559,12 @@ public class ReferralService {
             if (wasPaid) {
                 referralLedgerService.reverseExpense(apply);
             }
+            // 作废通过后撤销原推荐奖流程（可能仍停留在出纳转账节点）
+            try {
+                approvalPort.cancel(BizType.REFERRAL, apply.getId());
+            } catch (Exception e) {
+                log.warn("[推荐奖作废] 撤销原流程失败：applyNo={}", apply.getApplyNo(), e);
+            }
             log.info("[推荐奖作废] 审批通过：applyNo={}, wasPaid={}", apply.getApplyNo(), wasPaid);
             return;
         }
@@ -522,7 +589,7 @@ public class ReferralService {
     // ==================== 支付节点推送 ====================
 
     /**
-     * 扫描「等待支付节点」的推荐奖，节点到达后推送为「待转账」。
+     * 扫描「等待支付节点」的推荐奖，节点到达后办理支付节点，进入出纳转账。
      * 由定时任务调用，可重复执行（幂等）。
      */
     public int advancePaymentNodes() {
@@ -534,18 +601,46 @@ public class ReferralService {
                 if (!isNodeReached(apply)) {
                     continue;
                 }
-                apply.setStatus(ReferralApply.STATUS_APPROVED);
-                apply.setNodeReachedTime(LocalDateTime.now());
-                apply.setUpdateTime(LocalDateTime.now());
-                applyMapper.updateById(apply);
-                advanced++;
-                log.info("[推荐奖] 支付节点到达，已推送出纳转账：applyNo={}, nodeType={}",
-                    apply.getApplyNo(), apply.getPaymentNodeType());
+                if (advancePayNode(apply)) {
+                    advanced++;
+                }
             } catch (Exception e) {
                 log.error("[推荐奖] 支付节点推送失败：applyNo={}", apply.getApplyNo(), e);
             }
         }
         return advanced;
+    }
+
+    /**
+     * 支付节点到达：系统办理等待节点，工作流进入出纳转账；
+     * 历史单据无支付节点时直接置为「待转账」。
+     */
+    private boolean advancePayNode(ReferralApply apply) {
+        Long id = apply.getId();
+        String node = approvalPort.currentNodeCode(BizType.REFERRAL, id);
+        if (NODE_PAY_NODE.equals(node)) {
+            LocalDateTime now = LocalDateTime.now();
+            apply.setNodeReachedTime(now);
+            apply.setUpdateTime(now);
+            applyMapper.updateById(apply);
+            boolean completed = approvalPort.completeAsSys(
+                BizType.REFERRAL, id, ApprovalAction.PASS, "支付节点到达，系统推送出纳转账");
+            if (!completed) {
+                log.warn("[推荐奖] 支付节点办理失败，等待下次重试：applyNo={}", apply.getApplyNo());
+                return false;
+            }
+            log.info("[推荐奖] 支付节点到达，已推送出纳转账：applyNo={}, nodeType={}",
+                apply.getApplyNo(), apply.getPaymentNodeType());
+            return true;
+        }
+        // 历史单据/未配置支付节点：直接进入待转账
+        apply.setStatus(ReferralApply.STATUS_APPROVED);
+        apply.setNodeReachedTime(LocalDateTime.now());
+        apply.setUpdateTime(LocalDateTime.now());
+        applyMapper.updateById(apply);
+        log.info("[推荐奖] 支付节点到达（无等待节点），已推送出纳转账：applyNo={}, nodeType={}",
+            apply.getApplyNo(), apply.getPaymentNodeType());
+        return true;
     }
 
     private boolean isNodeReached(ReferralApply apply) {
@@ -619,6 +714,12 @@ public class ReferralService {
         for (ReferralApply apply : records) {
             ReferralApplyVO vo = new ReferralApplyVO();
             BeanUtils.copyProperties(apply, vo);
+            // 历史单据可能只记录了账户类型，按申请门店补全具体付款账户名称
+            if (StringUtils.isBlank(vo.getPaymentAccountName())
+                && StringUtils.isNotBlank(vo.getPaymentAccountType())) {
+                vo.setPaymentAccountName(payAccountService.resolveAccountName(
+                    apply.getDeptId(), vo.getPaymentAccountType()));
+            }
             vo.setDeptName(deptNames.getOrDefault(apply.getDeptId(), String.valueOf(apply.getDeptId())));
             vo.setApplicantName(applicantNames.get(apply.getApplicantId()));
             if (apply.getNewSignDeptId() != null) {

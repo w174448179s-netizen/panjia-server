@@ -13,7 +13,6 @@ import com.panjia.ledger.domain.LedgerSubject;
 import com.panjia.ledger.domain.ReimburseApply;
 import com.panjia.ledger.domain.ReimburseItem;
 import com.panjia.ledger.dto.DeptRowDTO;
-import com.panjia.ledger.dto.ReimburseAuditBo;
 import com.panjia.ledger.dto.ReimbursePayAccountVO;
 import com.panjia.ledger.dto.MatchedBankRefVO;
 import com.panjia.ledger.dto.MyPayeeCardVO;
@@ -72,6 +71,9 @@ public class ReimburseService {
     private static final String WF_TERMINATION = "termination";
     private static final String WF_CANCEL = "cancel";
 
+    /** 出纳转账工作流节点 */
+    private static final String NODE_CASHIER = "rbi_cashier";
+
     private final ReimburseApplyMapper applyMapper;
     private final ReimburseItemMapper itemMapper;
     private final LedgerEntryMapper ledgerEntryMapper;
@@ -80,7 +82,7 @@ public class ReimburseService {
     private final ReimburseLedgerService reimburseLedgerService;
     private final com.panjia.ledger.mapper.BankCorpStatementMapper bankCorpStatementMapper;
     private final com.panjia.ledger.mapper.BankCcbStatementMapper bankCcbStatementMapper;
-    private final com.panjia.ledger.mapper.LedgerPayAccountMapper payAccountMapper;
+    private final LedgerPayAccountService payAccountService;
     private final ApprovalPort approvalPort;
 
     // ==================== 列表 / 详情 ====================
@@ -303,69 +305,13 @@ public class ReimburseService {
      */
     public List<ReimbursePayAccountVO> payAccountOptions(Long id) {
         ReimburseApply apply = requireApply(id);
-        List<LedgerPayAccount> accounts = payAccountMapper.selectList(new LambdaQueryWrapper<LedgerPayAccount>()
-            .eq(LedgerPayAccount::getStatus, "0")
-            .orderByAsc(LedgerPayAccount::getSortOrder)
-            .orderByAsc(LedgerPayAccount::getId));
-        Long defaultDeptId = resolvePayAccountDeptId(apply.getDeptId(), accounts);
-        List<ReimbursePayAccountVO> result = new ArrayList<>(accounts.size());
-        boolean defaultAssigned = false;
-        for (LedgerPayAccount account : accounts) {
-            ReimbursePayAccountVO vo = new ReimbursePayAccountVO();
-            vo.setId(account.getId());
-            vo.setAccountType(account.getAccountType());
-            vo.setAccountName(account.getAccountName());
-            boolean isDefault = !defaultAssigned && defaultDeptId != null
-                && defaultDeptId.equals(account.getDeptId());
-            vo.setDefaultAccount(isDefault);
-            defaultAssigned = defaultAssigned || isDefault;
-            result.add(vo);
-        }
-        return result;
-    }
-
-    /** 总监审核：通过时必须指定付款账户；审核结果提交工作流 */
-    @Transactional(rollbackFor = Exception.class)
-    public void audit(Long id, ReimburseAuditBo bo, Long userId) {
-        ReimburseApply apply = requireApply(id);
-        if (!ReimburseApply.STATUS_SUBMITTED.equals(apply.getStatus())) {
-            throw new ServiceException("仅审批中的报销单可审核");
-        }
-        String action = StringUtils.trimToNull(bo.getAction());
-        if (!"PASS".equals(action) && !"REJECT".equals(action)) {
-            throw new ServiceException("审核结果不正确");
-        }
-        ApprovalAction approvalAction;
-        if ("PASS".equals(action)) {
-            if (bo.getPayAccountId() == null) {
-                throw new ServiceException("审核通过时请选择付款账户");
-            }
-            LedgerPayAccount account = requireEnabledAccount(bo.getPayAccountId());
-            apply.setPaymentAccountType(account.getAccountType());
-            apply.setPaymentAccountName(account.getAccountName());
-            apply.setUpdateTime(LocalDateTime.now());
-            applyMapper.updateById(apply);
-            approvalAction = ApprovalAction.PASS;
-        } else {
-            approvalAction = ApprovalAction.REJECT;
-        }
-        boolean ok;
-        try {
-            ok = approvalPort.complete(BizType.REIMBURSE, id, approvalAction, bo.getComment());
-        } catch (Exception e) {
-            log.error("[报销] 总监审核办理异常：applyId={}", id, e);
-            throw new ServiceException("报销审核失败：{}", e.getMessage());
-        }
-        if (!ok) {
-            throw new ServiceException("报销审核失败：当前账号无权办理或任务已被处理");
-        }
-        log.info("[报销] 总监审核完成：applyNo={}, action={}, accountName={}, operatorId={}",
-            apply.getApplyNo(), action, apply.getPaymentAccountName(), userId);
+        return payAccountService.selectableAccounts(apply.getDeptId());
     }
 
     /**
      * 工作流待办弹窗审核前保存付款账户。
-     * <p>只记录账户，不改变单据状态；真正的审批通过/驳回仍由工作流引擎办理。</p>
+     * <p>只记录账户，不改变单据状态；真正的审批通过/驳回仍由工作流引擎办理。
+     * 鉴权按“当前登录人是否为本单当前待办办理人”校验，不再依赖列表页按钮权限。</p>
      */
     @Transactional(rollbackFor = Exception.class)
     public void saveAuditAccount(Long id, Long payAccountId) {
@@ -373,48 +319,14 @@ public class ReimburseService {
         if (!ReimburseApply.STATUS_SUBMITTED.equals(apply.getStatus())) {
             throw new ServiceException("仅审批中的报销单可选择付款账户");
         }
-        LedgerPayAccount account = requireEnabledAccount(payAccountId);
+        if (!approvalPort.isMyTask(BizType.REIMBURSE, id)) {
+            throw new ServiceException("当前账号无权办理该报销单");
+        }
+        LedgerPayAccount account = payAccountService.requireEnabledAccount(payAccountId);
         apply.setPaymentAccountType(account.getAccountType());
         apply.setPaymentAccountName(account.getAccountName());
         apply.setUpdateTime(LocalDateTime.now());
         applyMapper.updateById(apply);
-    }
-
-    private LedgerPayAccount requireEnabledAccount(Long payAccountId) {
-        if (payAccountId == null) {
-            throw new ServiceException("请选择付款账户");
-        }
-        LedgerPayAccount account = payAccountMapper.selectById(payAccountId);
-        if (account == null || !"0".equals(account.getStatus())) {
-            throw new ServiceException("付款账户不存在或已停用");
-        }
-        return account;
-    }
-
-    /** 从申请部门向上查找已配置付款账户的门店部门 */
-    private Long resolvePayAccountDeptId(Long deptId, List<LedgerPayAccount> accounts) {
-        if (deptId == null) {
-            return null;
-        }
-        Set<Long> configured = accounts.stream()
-            .map(LedgerPayAccount::getDeptId)
-            .filter(Objects::nonNull)
-            .collect(Collectors.toSet());
-        if (configured.isEmpty()) {
-            return null;
-        }
-        Map<Long, Long> parents = ledgerEntryMapper.selectActiveDepts().stream()
-            .filter(d -> d.getParentId() != null)
-            .collect(Collectors.toMap(DeptRowDTO::getDeptId, DeptRowDTO::getParentId, (a, b) -> a));
-        Long current = deptId;
-        int guard = 0;
-        while (current != null && guard++ < 10) {
-            if (configured.contains(current)) {
-                return current;
-            }
-            current = parents.get(current);
-        }
-        return null;
     }
 
     // ==================== 出纳确认转账 ====================
@@ -433,14 +345,18 @@ public class ReimburseService {
             throw new ServiceException("付款账户类型不正确");
         }
         String serialNo = StringUtils.trimToNull(bo.getTransactionSerialNo());
-        if (ReimburseApply.PAY_ACCOUNT_CORP.equals(accountType) && serialNo == null) {
-            throw new ServiceException("对公账户转账请填写交易流水号");
+        if (serialNo == null) {
+            throw new ServiceException("请填写转账交易流水号");
+        }
+        String voucherOssIds = StringUtils.trimToNull(bo.getVoucherOssIds());
+        if (voucherOssIds == null) {
+            throw new ServiceException("请上传转账凭证（需体现交易流水号）");
         }
         LocalDateTime paymentTime = bo.getPaymentTime() != null ? bo.getPaymentTime() : LocalDateTime.now();
         apply.setPaymentAccountType(accountType);
         apply.setPaymentTime(paymentTime);
         apply.setTransactionSerialNo(serialNo);
-        apply.setVoucherOssIds(StringUtils.trimToNull(bo.getVoucherOssIds()));
+        apply.setVoucherOssIds(voucherOssIds);
         if (StringUtils.isNotBlank(bo.getRemark())) {
             apply.setRemark(bo.getRemark().trim());
         }
@@ -454,8 +370,43 @@ public class ReimburseService {
         if (serialNo != null) {
             bankCorpStatementMapper.markMatchedBySerial(serialNo, apply.getId(), LocalDateTime.now());
         }
+        // 办理工作流出纳转账节点（老数据无进行中实例时自动跳过）
+        completeCashierNode(id);
         log.info("[报销] 出纳确认转账：applyNo={}, accountType={}, serialNo={}, operatorId={}",
             apply.getApplyNo(), accountType, serialNo, userId);
+    }
+
+    /** 出纳节点任务生成：总监审核通过后置为“审核通过（待转账）”。 */
+    @Transactional(rollbackFor = Exception.class)
+    public void handleCashierTaskCreated(Long id, String handler) {
+        ReimburseApply apply = requireApply(id);
+        if (!ReimburseApply.STATUS_SUBMITTED.equals(apply.getStatus())) {
+            log.info("[报销] 出纳任务生成，当前状态非审批中，跳过：applyNo={}, status={}",
+                apply.getApplyNo(), apply.getStatus());
+            return;
+        }
+        apply.setStatus(ReimburseApply.STATUS_APPROVED);
+        apply.setApproveTime(LocalDateTime.now());
+        Long handlerId = parseUserId(handler);
+        if (handlerId != null) {
+            apply.setApproverId(handlerId);
+        }
+        apply.setUpdateTime(LocalDateTime.now());
+        applyMapper.updateById(apply);
+        log.info("[报销] 总监审核通过，进入出纳转账：applyNo={}", apply.getApplyNo());
+    }
+
+    /** 将当前工作流的出纳转账节点办理完成；无出纳节点实例（历史数据）时直接返回。 */
+    private void completeCashierNode(Long id) {
+        String node = approvalPort.currentNodeCode(BizType.REIMBURSE, id);
+        if (!NODE_CASHIER.equals(node)) {
+            return;
+        }
+        boolean completed = approvalPort.completeAsSys(
+            BizType.REIMBURSE, id, ApprovalAction.PASS, "出纳已转账");
+        if (!completed) {
+            throw new ServiceException("出纳转账节点办理失败，请稍后重试");
+        }
     }
 
     // ==================== 作废 ====================
@@ -553,6 +504,12 @@ public class ReimburseService {
             apply.setUpdateTime(LocalDateTime.now());
             applyMapper.updateById(apply);
             reimburseLedgerService.reverseCost(apply);
+            // 作废通过后撤销原报销流程（可能仍停留在出纳转账节点）
+            try {
+                approvalPort.cancel(BizType.REIMBURSE, apply.getId());
+            } catch (Exception e) {
+                log.warn("[报销作废] 撤销原报销流程失败：applyNo={}", apply.getApplyNo(), e);
+            }
             log.info("[报销作废] 审批通过并回冲成本：applyNo={}", apply.getApplyNo());
             return;
         }

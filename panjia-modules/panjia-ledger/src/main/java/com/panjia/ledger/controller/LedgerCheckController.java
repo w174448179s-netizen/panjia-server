@@ -2,7 +2,6 @@ package com.panjia.ledger.controller;
 
 import cn.dev33.satoken.annotation.SaCheckPermission;
 import com.panjia.ledger.dto.CcbMatchBo;
-import com.panjia.ledger.dto.LedgerCheckAuditBo;
 import com.panjia.ledger.dto.LedgerCheckQuery;
 import com.panjia.ledger.dto.LedgerCheckSummaryVO;
 import com.panjia.ledger.dto.LedgerCheckVO;
@@ -33,6 +32,13 @@ public class LedgerCheckController {
         return R.ok(checkService.list(query, pageQuery));
     }
 
+    /** 核对单详情（工作流待办展示） */
+    @SaCheckPermission("ledger:check:list")
+    @GetMapping("/{id}")
+    public R<LedgerCheckVO> detail(@PathVariable Long id) {
+        return R.ok(checkService.detail(id));
+    }
+
     /** 月度收支自动复核汇总（银行流水 ↔ 业务单据） */
     @SaCheckPermission("ledger:check:list")
     @GetMapping("/summary")
@@ -47,19 +53,12 @@ public class LedgerCheckController {
         return R.ok(checkService.createOrRefresh(period, LoginHelper.getUserId()));
     }
 
-    /** 出纳核对完成并提交 */
+    /** 出纳核对完成并提交（进入总监审核工作流） */
     @SaCheckPermission("ledger:check:submit")
     @PostMapping("/{id}/submit")
     public R<Void> submit(@PathVariable Long id) {
         checkService.submit(id, LoginHelper.getUserId());
         return R.ok();
-    }
-
-    /** 总监批量审核 */
-    @SaCheckPermission("ledger:check:audit")
-    @PostMapping("/batch-audit")
-    public R<Integer> batchAudit(@Valid @RequestBody LedgerCheckAuditBo bo) {
-        return R.ok(checkService.batchAudit(bo, LoginHelper.getUserId()));
     }
 
     /** 对公流水自动复核匹配 */

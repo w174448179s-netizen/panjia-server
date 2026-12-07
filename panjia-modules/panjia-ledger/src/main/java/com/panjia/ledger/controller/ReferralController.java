@@ -2,8 +2,9 @@ package com.panjia.ledger.controller;
 
 import cn.dev33.satoken.annotation.SaCheckPermission;
 import com.panjia.common.datascope.PanjiaDataScopeService;
+import com.panjia.ledger.dto.ReimbursePayAccountBo;
+import com.panjia.ledger.dto.ReimbursePayAccountVO;
 import com.panjia.ledger.dto.ReferralApplyVO;
-import com.panjia.ledger.dto.ReferralAuditBo;
 import com.panjia.ledger.dto.ReferralContractCheckVO;
 import com.panjia.ledger.dto.ReferralCreateBo;
 import com.panjia.ledger.dto.ReferralPaidBo;
@@ -18,6 +19,8 @@ import org.dromara.common.core.domain.R;
 import org.dromara.common.mybatis.core.page.PageQuery;
 import org.dromara.common.satoken.utils.LoginHelper;
 import org.springframework.web.bind.annotation.*;
+
+import java.util.List;
 
 /**
  * 老客户推荐奖（模块三：F-020 发起 / F-021 作废）。
@@ -62,11 +65,17 @@ public class ReferralController {
         return R.ok();
     }
 
-    /** 总监审核（通过时必须选择付款账户） */
-    @SaCheckPermission("ledger:referral:audit")
-    @PostMapping("/{id}/audit")
-    public R<Void> audit(@PathVariable Long id, @Valid @RequestBody ReferralAuditBo bo) {
-        referralService.audit(id, bo, LoginHelper.getUserId());
+    /** 总监审核可选付款账户（门店公户默认项 + 建行私卡） */
+    @SaCheckPermission("ledger:referral:list")
+    @GetMapping("/{id}/pay-accounts")
+    public R<List<ReimbursePayAccountVO>> payAccounts(@PathVariable Long id) {
+        return R.ok(referralService.payAccountOptions(id));
+    }
+
+    /** 工作流待办审核前保存付款账户（鉴权按当前待办办理人校验，审批仍走工作流引擎） */
+    @PostMapping("/{id}/audit-account")
+    public R<Void> saveAuditAccount(@PathVariable Long id, @Valid @RequestBody ReimbursePayAccountBo bo) {
+        referralService.saveAuditAccount(id, bo.getPayAccountId());
         return R.ok();
     }
 

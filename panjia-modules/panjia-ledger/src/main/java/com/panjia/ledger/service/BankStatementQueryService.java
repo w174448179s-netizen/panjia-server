@@ -6,6 +6,7 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.panjia.common.datascope.PanjiaDataScopeResult;
 import com.panjia.ledger.domain.BankCcbStatement;
 import com.panjia.ledger.domain.BankCorpStatement;
+import com.panjia.ledger.domain.LedgerEntry;
 import com.panjia.ledger.domain.ReimburseApply;
 import com.panjia.ledger.dto.BankFeeLinkBo;
 import com.panjia.ledger.dto.BankMatchBo;
@@ -45,12 +46,15 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class BankStatementQueryService {
 
+    private static final String SOURCE_CORP_FEE = "BANK_CORP_FEE";
+
     private static final Map<String, String> BIZ_TYPE_LABELS = Map.of(
         "REIMBURSE", "报销",
         "REFERRAL", "老客户推荐奖",
         "SALARY", "工资",
         "SOCIAL", "社保",
         "TAX", "国家税费",
+        "DEPT_EXPENSE", "部门费用支出（手续费）",
         "OTHER", "其他收支"
     );
 
@@ -197,6 +201,7 @@ public class BankStatementQueryService {
             return;
         }
         if (BankStatementImportService.BANK_CORP.equals(bankType)) {
+            List<BankCorpStatement> statements = corpMapper.selectByIds(ids);
             corpMapper.update(null, new LambdaUpdateWrapper<BankCorpStatement>()
                 .in(BankCorpStatement::getId, ids)
                 .set(BankCorpStatement::getMatchStatus, BankCorpStatement.MATCH_UNMATCHED)
@@ -204,6 +209,13 @@ public class BankStatementQueryService {
                 .set(BankCorpStatement::getMatchBizId, null)
                 .set(BankCorpStatement::getMatchTime, null)
                 .set(BankCorpStatement::getUpdateTime, LocalDateTime.now()));
+            // 取消匹配后同步移除自动归集的部门费用支出（手续费）分录
+            for (BankCorpStatement statement : statements) {
+                ledgerEntryMapper.delete(new LambdaQueryWrapper<LedgerEntry>()
+                    .eq(LedgerEntry::getSourceType, SOURCE_CORP_FEE)
+                    .eq(LedgerEntry::getSourceSerialNo,
+                        BankStatementImportService.feeEntrySerialNo(statement.getStatementNo(), statement.getSummary())));
+            }
         } else if (BankStatementImportService.BANK_CCB.equals(bankType)) {
             ccbMapper.update(null, new LambdaUpdateWrapper<BankCcbStatement>()
                 .in(BankCcbStatement::getId, ids)
@@ -259,8 +271,7 @@ public class BankStatementQueryService {
             ccbMapper.update(null, wrapper);
         }
         if (bizId != null && "REIMBURSE".equals(bizType)) {
-            reimburseLedgerService.syncFee(bizId,
-                feeTotal.setScale(2, RoundingMode.HALF_UP), "转账流水号 " + serial);
+            reimburseLedgerService.syncFee(bizId, feeTotal.setScale(2, RoundingMode.HALF_UP));
         }
         log.info("[手续费关联] serial={}, feeRows={}, feeTotal={}, bizType={}, bizId={}",
             serial, fees.size(), feeTotal, bizType, bizId);

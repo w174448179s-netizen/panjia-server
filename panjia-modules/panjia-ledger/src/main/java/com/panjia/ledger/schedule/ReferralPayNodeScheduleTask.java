@@ -11,7 +11,7 @@ import org.springframework.stereotype.Component;
 /**
  * 老客户推荐奖支付节点推送任务。
  * <p>F-020：总监审核通过后，支付节点（指定时间 / 结佣审批通过）到达时系统自动推送下一步，
- * 单据由「待支付节点」转为「待转账」，出纳可办理转账。每 10 分钟扫描一次。</p>
+ * 单据由「待支付节点」转为「待转账」，出纳可办理转账。每 1 分钟扫描一次。</p>
  */
 @Slf4j
 @Component
@@ -22,7 +22,7 @@ public class ReferralPayNodeScheduleTask {
 
     private final ReferralService referralService;
 
-    @Scheduled(initialDelay = 60_000, fixedDelay = 600_000)
+    @Scheduled(initialDelay = 60_000, fixedDelay = 60_000)
     public void advance() {
         RLock lock = RedisUtils.getClient().getLock(LOCK_KEY);
         if (!lock.tryLock()) {

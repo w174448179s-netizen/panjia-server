@@ -22,11 +22,8 @@ public class LedgerDrilldownVO {
 
     private String direction;
 
-    /** 归属本月的分摊金额（房租按月分摊，BR-005） */
+    /** 归属本月的计入金额（房租为月租金，按月整笔计入，BR-005） */
     private BigDecimal amount;
-
-    /** 原始录入金额 */
-    private BigDecimal originalAmount;
 
     private LocalDate startDate;
 

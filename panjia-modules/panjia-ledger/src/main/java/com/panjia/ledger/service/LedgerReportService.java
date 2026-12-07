@@ -202,7 +202,7 @@ public class LedgerReportService {
 
     /**
      * 部门收支表金额钻取（F-031）：返回该科目/部门/月份关联的收支登记明细。
-     * <p>房租按生效月数分摊后返回本月金额（BR-005）；deptId=-1 表示“未分配”列。</p>
+     * <p>房租录入的是月租金，本月计入金额即原始金额（BR-005）；deptId=-1 表示“未分配”列。</p>
      */
     @Transactional(readOnly = true)
     public List<com.panjia.ledger.dto.LedgerDrilldownVO> drilldown(String period, Long subjectId, Long deptId) {
@@ -225,17 +225,8 @@ public class LedgerReportService {
         }
         Map<Long, String> deptNames = entryMapper.selectActiveDepts().stream()
             .collect(Collectors.toMap(DeptRowDTO::getDeptId, DeptRowDTO::getDeptName, (a, b) -> a));
-        boolean rent = LedgerSubjectService.RENT_SUBJECT_CODE.equals(subject.getSubjectCode());
         for (com.panjia.ledger.dto.LedgerDrilldownVO row : rows) {
-            BigDecimal original = row.getOriginalAmount() == null ? BigDecimal.ZERO : row.getOriginalAmount();
-            BigDecimal allocated = original;
-            if (rent && row.getStartDate() != null && row.getEndDate() != null) {
-                long months = java.time.temporal.ChronoUnit.MONTHS.between(
-                    YearMonth.from(row.getStartDate()), YearMonth.from(row.getEndDate())) + 1;
-                allocated = original.divide(BigDecimal.valueOf(Math.max(months, 1)), 2, RoundingMode.HALF_UP);
-            }
-            row.setAmount(money(allocated));
-            row.setOriginalAmount(money(original));
+            row.setAmount(money(row.getAmount() == null ? BigDecimal.ZERO : row.getAmount()));
             row.setDeptName(row.getDeptId() == null ? UNALLOCATED_NAME
                 : deptNames.getOrDefault(row.getDeptId(), String.valueOf(row.getDeptId())));
             row.setSourceLabel(sourceLabel(row.getSourceType()));
@@ -253,6 +244,7 @@ public class LedgerReportService {
             case "REIMBURSE_VOID" -> "报销作废回冲";
             case "REFERRAL" -> "老客户推荐奖";
             case "REFERRAL_VOID" -> "推荐奖作废回冲";
+            case "BANK_CORP_FEE" -> "对公流水手续费";
             default -> sourceType;
         };
     }

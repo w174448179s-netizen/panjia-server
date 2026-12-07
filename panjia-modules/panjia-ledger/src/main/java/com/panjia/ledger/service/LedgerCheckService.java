@@ -2,13 +2,16 @@ package com.panjia.ledger.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.panjia.contracts.constant.BizType;
+import com.panjia.contracts.port.ApprovalAction;
+import com.panjia.contracts.port.ApprovalPort;
+import com.panjia.contracts.port.ApprovalStartCmd;
 import com.panjia.ledger.domain.BankCcbStatement;
 import com.panjia.ledger.domain.BankCorpStatement;
 import com.panjia.ledger.domain.LedgerCheck;
 import com.panjia.ledger.domain.ReimburseApply;
 import com.panjia.ledger.domain.ReferralApply;
 import com.panjia.ledger.dto.CcbMatchBo;
-import com.panjia.ledger.dto.LedgerCheckAuditBo;
 import com.panjia.ledger.dto.LedgerCheckQuery;
 import com.panjia.ledger.dto.LedgerCheckSummaryVO;
 import com.panjia.ledger.dto.LedgerCheckVO;
@@ -42,8 +45,9 @@ import java.util.Set;
 
 /**
  * 收支信息管理服务（F-030 自动复核 / F-032 核对审核流）。
- * <p>按月汇总对公/建行流水与已转账报销、推荐奖的双向匹配情况；出纳生成核对单并提交，
- * 总监可批量审核；审核通过后补齐报销成本到部门收支表（幂等，不重复计入）。</p>
+ * <p>按月汇总对公/建行流水与已转账报销、推荐奖的双向匹配情况；出纳核对并提交后进入
+ * 工作流（出纳提交 → 总监审核），总监在待办中审批；审核通过后补齐报销成本到部门收支表
+ * （幂等，不重复计入）。</p>
  */
 @Slf4j
 @Service
@@ -51,6 +55,12 @@ import java.util.Set;
 public class LedgerCheckService {
 
     private static final String CHECK_NO_PREFIX = "HZ";
+    private static final String NODE_APPLICANT = "lck_applicant";
+    private static final String WF_FINISH = "finish";
+    private static final String WF_BACK = "back";
+    private static final String WF_INVALID = "invalid";
+    private static final String WF_TERMINATION = "termination";
+    private static final String WF_CANCEL = "cancel";
 
     private final LedgerCheckMapper checkMapper;
     private final BankCorpStatementMapper corpMapper;
@@ -59,6 +69,7 @@ public class LedgerCheckService {
     private final ReferralApplyMapper referralMapper;
     private final ReimburseLedgerService reimburseLedgerService;
     private final ReferralLedgerService referralLedgerService;
+    private final ApprovalPort approvalPort;
 
     // ==================== 自动复核汇总 ====================
 
@@ -398,7 +409,12 @@ public class LedgerCheckService {
         return check.getId();
     }
 
-    /** 出纳核对完成并提交总监 */
+    /** 收支核对单详情 */
+    public LedgerCheckVO detail(Long id) {
+        return toVOList(List.of(requireCheck(id))).get(0);
+    }
+
+    /** 出纳核对完成并提交总监（进入工作流：出纳提交 → 总监审核） */
     @Transactional(rollbackFor = Exception.class)
     public void submit(Long id, Long userId) {
         LedgerCheck check = requireCheck(id);
@@ -415,42 +431,79 @@ public class LedgerCheckService {
         check.setAuditRemark(null);
         check.setUpdateTime(LocalDateTime.now());
         checkMapper.updateById(check);
+        startApproval(check);
         log.info("[收支核对] 出纳提交：checkNo={}, period={}, operatorId={}",
             check.getCheckNo(), check.getPeriod(), userId);
     }
 
-    /** 总监批量审核（F-032：支持批量勾选） */
-    @Transactional(rollbackFor = Exception.class)
-    public int batchAudit(LedgerCheckAuditBo bo, Long userId) {
-        if (bo.getApprove() == null) {
-            throw new ServiceException("请选择审核结果");
-        }
-        List<LedgerCheck> checks = checkMapper.selectBatchIds(bo.getIds());
-        if (checks.isEmpty()) {
-            throw new ServiceException("未找到核对单");
-        }
-        Set<String> periods = new HashSet<>();
-        for (LedgerCheck check : checks) {
-            if (!LedgerCheck.STATUS_SUBMITTED.equals(check.getStatus())) {
-                throw new ServiceException("核对单 " + check.getCheckNo() + " 不是待审核状态");
+    /** 发起（或驳回后重新发起）总监审核工作流。 */
+    private void startApproval(LedgerCheck check) {
+        String current = approvalPort.currentNodeCode(BizType.LEDGER_CHECK, check.getId());
+        if (current == null) {
+            ApprovalStartCmd cmd = ApprovalStartCmd.of(
+                check.getCheckNo(), "收支核对｜" + check.getCheckNo());
+            boolean started;
+            try {
+                started = approvalPort.startAndCompleteFirst(BizType.LEDGER_CHECK, check.getId(), cmd);
+            } catch (Exception e) {
+                log.error("[收支核对] 审批流程发起异常：checkId={}", check.getId(), e);
+                throw new ServiceException("核对单审批流程发起失败：{}", e.getMessage());
             }
-            check.setStatus(Boolean.TRUE.equals(bo.getApprove())
-                ? LedgerCheck.STATUS_APPROVED : LedgerCheck.STATUS_REJECTED);
-            check.setAuditorId(userId);
+            if (!started) {
+                throw new ServiceException("核对单审批流程发起失败");
+            }
+            return;
+        }
+        if (NODE_APPLICANT.equals(current)) {
+            boolean completed = approvalPort.completeAsSys(
+                BizType.LEDGER_CHECK, check.getId(), ApprovalAction.PASS, "出纳重新提交");
+            if (!completed) {
+                throw new ServiceException("核对单重新提交失败，请稍后重试");
+            }
+            return;
+        }
+        throw new ServiceException("核对单存在进行中的审批，无法重复提交");
+    }
+
+    /** 工作流回调：总监审核通过补齐成本，驳回恢复为已驳回。 */
+    @Transactional(rollbackFor = Exception.class)
+    public void handleWorkflowEvent(Long id, String status, String handler, String message) {
+        LedgerCheck check = requireCheck(id);
+        if (WF_FINISH.equals(status)) {
+            if (LedgerCheck.STATUS_APPROVED.equals(check.getStatus())) {
+                return;
+            }
+            if (!LedgerCheck.STATUS_SUBMITTED.equals(check.getStatus())) {
+                log.warn("[收支核对] 非审批中状态收到 finish，跳过：checkNo={}, status={}",
+                    check.getCheckNo(), check.getStatus());
+                return;
+            }
+            check.setStatus(LedgerCheck.STATUS_APPROVED);
+            check.setAuditorId(parseUserId(handler));
             check.setAuditTime(LocalDateTime.now());
-            check.setAuditRemark(StringUtils.trimToNull(bo.getRemark()));
+            if (StringUtils.isNotBlank(message)) {
+                check.setAuditRemark(limit(message, 500));
+            }
             check.setUpdateTime(LocalDateTime.now());
             checkMapper.updateById(check);
-            if (Boolean.TRUE.equals(bo.getApprove())) {
-                periods.add(check.getPeriod());
+            ensureReimburseCosts(check.getPeriod());
+            log.info("[收支核对] 总监审核通过：checkNo={}, period={}", check.getCheckNo(), check.getPeriod());
+            return;
+        }
+        if (isRejectStatus(status)) {
+            if (!LedgerCheck.STATUS_SUBMITTED.equals(check.getStatus())) {
+                return;
             }
+            check.setStatus(LedgerCheck.STATUS_REJECTED);
+            check.setAuditorId(parseUserId(handler));
+            check.setAuditTime(LocalDateTime.now());
+            if (StringUtils.isNotBlank(message)) {
+                check.setAuditRemark(limit(message, 500));
+            }
+            check.setUpdateTime(LocalDateTime.now());
+            checkMapper.updateById(check);
+            log.info("[收支核对] 总监审核驳回：checkNo={}, wfStatus={}", check.getCheckNo(), status);
         }
-        for (String period : periods) {
-            ensureReimburseCosts(period);
-        }
-        log.info("[收支核对] 总监批量审核：{} 笔, approve={}, periods={}, operatorId={}",
-            checks.size(), bo.getApprove(), periods, userId);
-        return checks.size();
     }
 
     /**
@@ -537,6 +590,30 @@ public class LedgerCheckService {
             throw new ServiceException("收支核对单不存在");
         }
         return check;
+    }
+
+    private boolean isRejectStatus(String status) {
+        return WF_BACK.equals(status) || WF_INVALID.equals(status)
+            || WF_TERMINATION.equals(status) || WF_CANCEL.equals(status);
+    }
+
+    private Long parseUserId(String handler) {
+        if (StringUtils.isBlank(handler)) {
+            return null;
+        }
+        try {
+            return Long.valueOf(handler.trim());
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    private String limit(String text, int max) {
+        if (text == null) {
+            return null;
+        }
+        String trimmed = text.trim();
+        return trimmed.length() <= max ? trimmed : trimmed.substring(0, max);
     }
 
     private YearMonth resolvePeriod(BankCcbStatement statement) {

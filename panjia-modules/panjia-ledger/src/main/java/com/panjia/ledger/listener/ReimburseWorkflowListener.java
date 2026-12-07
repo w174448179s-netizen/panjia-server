@@ -2,6 +2,7 @@ package com.panjia.ledger.listener;
 
 import com.panjia.contracts.constant.BizType;
 import com.panjia.contracts.event.ApprovalEvent;
+import com.panjia.contracts.event.ApprovalTaskEvent;
 import com.panjia.ledger.service.ReimburseService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -62,6 +63,28 @@ public class ReimburseWorkflowListener {
                 throw serviceException;
             }
             throw new IllegalStateException("报销作废工作流回调失败：applyId=" + applyId, e);
+        }
+    }
+
+    /** 总监审核通过后生成出纳转账任务：置为“审核通过（待转账）”。 */
+    @EventListener(condition = "#approvalTaskEvent.bizType == '" + BizType.REIMBURSE
+        + "' && #approvalTaskEvent.nodeCode == 'rbi_cashier'")
+    public void onCashierTaskCreated(ApprovalTaskEvent approvalTaskEvent) {
+        Long applyId = approvalTaskEvent.getBizId();
+        if (applyId == null) {
+            log.warn("[报销工作流] 出纳任务 bizId 为空，跳过：{}", approvalTaskEvent);
+            return;
+        }
+        Map<String, Object> params = approvalTaskEvent.getParams();
+        String handler = params == null || params.get("handler") == null ? null : params.get("handler").toString();
+        try {
+            reimburseService.handleCashierTaskCreated(applyId, handler);
+        } catch (Exception e) {
+            log.error("[报销工作流] 出纳任务回调失败：applyId={}, event={}", applyId, approvalTaskEvent, e);
+            if (e instanceof ServiceException serviceException) {
+                throw serviceException;
+            }
+            throw new IllegalStateException("报销工作流出纳任务回调失败：applyId=" + applyId, e);
         }
     }
 }

@@ -57,8 +57,8 @@ public class ReferralLedgerService {
         entry.setAmount(apply.getTotalAmount().setScale(2, RoundingMode.HALF_UP));
         entry.setStartDate(ym.atDay(1));
         entry.setEndDate(ym.atEndOfMonth());
-        entry.setRemark(buildRemark("老客户推荐奖 " + apply.getApplyNo(),
-            "合同 " + apply.getContractNo()));
+        entry.setRemark(buildRemark(null, apply.getPaymentAccountName(),
+            "合同号 " + apply.getContractNo()));
         entry.setSourceType(SOURCE_REFERRAL);
         entry.setSourceSerialNo(apply.getApplyNo());
         entry.setCreateBy(apply.getApplicantId());
@@ -86,8 +86,8 @@ public class ReferralLedgerService {
             reversal.setAmount(original.getAmount().negate());
             reversal.setStartDate(original.getStartDate());
             reversal.setEndDate(original.getEndDate());
-            reversal.setRemark(buildRemark("老客户推荐奖作废回冲 " + apply.getApplyNo(),
-                original.getRemark()));
+            reversal.setRemark(buildRemark("老客户推荐奖作废回冲",
+                apply.getPaymentAccountName(), "合同号 " + apply.getContractNo()));
             reversal.setSourceType(SOURCE_REFERRAL_VOID);
             reversal.setSourceSerialNo(apply.getApplyNo());
             reversal.setCreateBy(apply.getVoidApplicantId());
@@ -105,8 +105,23 @@ public class ReferralLedgerService {
             .orElseThrow(() -> new ServiceException("未配置老客户推荐奖收支科目（" + REFERRAL_SUBJECT_CODE + "）"));
     }
 
-    private String buildRemark(String prefix, String detail) {
-        String remark = StringUtils.isBlank(detail) ? prefix : prefix + "｜" + detail;
+    /** 备注：付款账户 + 合同号（+ 可选前缀） */
+    private String buildRemark(String prefix, String accountName, String detail) {
+        StringBuilder sb = new StringBuilder();
+        appendPart(sb, prefix);
+        appendPart(sb, StringUtils.isNotBlank(accountName) ? "付款账户 " + accountName.trim() : null);
+        appendPart(sb, detail);
+        String remark = sb.toString();
         return remark.length() > 500 ? remark.substring(0, 500) : remark;
+    }
+
+    private void appendPart(StringBuilder sb, String part) {
+        if (StringUtils.isBlank(part)) {
+            return;
+        }
+        if (sb.length() > 0) {
+            sb.append("｜");
+        }
+        sb.append(part.trim());
     }
 }
