@@ -10,8 +10,17 @@ import lombok.NoArgsConstructor;
 @NoArgsConstructor
 public class PerformanceSearchBo {
 
-    /** 归属期间（可选，为空时查全部期间） */
+    /** 归属期间（可选，为空时查全部期间）；含义由 dateType 决定（新签月 / 结佣月） */
     private String period;
+
+    /**
+     * 时间维度（period 的含义）。
+     * <ul>
+     *   <li>SIGN=按新签月（默认，返回该月有新签事实的合同，金额为该月归属金额）；</li>
+     *   <li>COMMISSION=按结佣月（返回该月有结佣明细的合同，金额为该月结佣金额）。</li>
+     * </ul>
+     */
+    private String dateType;
 
     /** 部门 ID（可选，含子部门） */
     private Long deptId;

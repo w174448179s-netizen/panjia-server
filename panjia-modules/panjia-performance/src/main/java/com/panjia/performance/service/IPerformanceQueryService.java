@@ -14,6 +14,7 @@ import com.panjia.performance.domain.vo.PerformanceManageVo;
 import com.panjia.performance.domain.vo.PerformanceManagePageVo;
 import com.panjia.performance.domain.vo.PerformanceRankVo;
 import com.panjia.performance.domain.vo.PerformanceSearchDetailVo;
+import com.panjia.performance.domain.vo.PerformanceSummaryTotalVo;
 import com.panjia.performance.domain.vo.PerformanceSummaryVo;
 import com.panjia.performance.domain.bo.PerformanceSearchBo;
 import com.panjia.performance.domain.bo.PerformanceSearchBizTypesBo;
@@ -76,7 +77,7 @@ public interface IPerformanceQueryService {
     List<EmployeeMainDataDTO> searchEmployeeOptions(PerformanceSearchEmployeeOptionsBo query);
 
     /**
-     * 完整业绩查询·按业务键查询合同下明细（查看详情弹窗数据源）。
+     * 完整业绩查询·按业务键查询合同下明细（查看详情弹窗数据源，覆盖合同全周期）。
      */
     List<PerformanceSearchDetailVo> searchDetails(String bizNo);
 
@@ -86,6 +87,11 @@ public interface IPerformanceQueryService {
      * 数据权限：经纪人仅本人；总监不限制；店长/财务限本部门子树；超管不限制。
      */
     PageResult<PerformanceSummaryVo> pageSummary(PerformanceSummaryBo query, PageQuery pageQuery);
+
+    /**
+     * 业绩汇总合计（与分页行同口径、同筛选条件，跨全部行合计）。
+     */
+    PerformanceSummaryTotalVo summaryTotals(PerformanceSummaryBo query);
 
     /**
      * 业绩排行分页（按员工聚合新签业绩金额降序）。

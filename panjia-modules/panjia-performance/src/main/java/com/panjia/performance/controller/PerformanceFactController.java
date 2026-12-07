@@ -21,6 +21,7 @@ import com.panjia.performance.domain.vo.PerformanceManageVo;
 import com.panjia.performance.domain.vo.PerformanceManagePageVo;
 import com.panjia.performance.domain.vo.PerformanceRankVo;
 import com.panjia.performance.domain.vo.PerformanceSearchDetailVo;
+import com.panjia.performance.domain.vo.PerformanceSummaryTotalVo;
 import com.panjia.performance.domain.vo.PerformanceSummaryVo;
 import com.panjia.performance.service.IPerformanceAdjustService;
 import com.panjia.performance.service.PerformanceFactVoidService;
@@ -187,6 +188,15 @@ public class PerformanceFactController extends BaseController {
     @GetMapping("/summary")
     public R<PageResult<PerformanceSummaryVo>> summary(PerformanceSummaryBo query, PageQuery pageQuery) {
         return R.ok(queryService.pageSummary(query, pageQuery));
+    }
+
+    /**
+     * 业绩汇总合计（与 /summary 同数据权限与筛选条件，跨全部行合计）。
+     */
+    @SaCheckPermission("perf:summary:list")
+    @GetMapping("/summary/totals")
+    public R<PerformanceSummaryTotalVo> summaryTotals(PerformanceSummaryBo query) {
+        return R.ok(queryService.summaryTotals(query));
     }
 
     /**

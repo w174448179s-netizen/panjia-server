@@ -30,6 +30,7 @@ import com.panjia.performance.domain.vo.PerformanceManageVo;
 import com.panjia.performance.domain.vo.PerformanceManagePageVo;
 import com.panjia.performance.domain.vo.PerformanceRankVo;
 import com.panjia.performance.domain.vo.PerformanceSearchDetailVo;
+import com.panjia.performance.domain.vo.PerformanceSummaryTotalVo;
 import com.panjia.performance.domain.vo.PerformanceSummaryVo;
 import com.panjia.performance.domain.bo.PerformanceSearchBo;
 import com.panjia.performance.domain.bo.PerformanceSearchBizTypesBo;
@@ -516,13 +517,29 @@ public class PerformanceQueryServiceImpl implements IPerformanceQueryService {
         // 员工筛选：仅本人强制本人；其他角色所传 employeeId 必须落在数据权限部门范围内
         Long filterEmployeeId = resolveSearchEmployeeId(selfEmployeeId, employeeId, effectiveDeptIds);
 
-        long total = factMapper.countFactSearchByContract(period, effectiveDeptIds,
-            StringUtils.trimToNull(bizType), keyword, filterEmployeeId, query.getSettled(), query.getRefundFilter());
-        List<PerformanceFactSearchVo> rows = total == 0
-            ? List.of()
-            : factMapper.selectFactSearchByContract(period, effectiveDeptIds,
-                StringUtils.trimToNull(bizType), keyword, filterEmployeeId, query.getSettled(), query.getRefundFilter(),
-                offset, pageSize);
+        // 时间维度：SIGN=按新签月（金额看合同全周期），COMMISSION=按结佣月（金额只看该结佣月）
+        boolean commissionMode = "COMMISSION".equalsIgnoreCase(StringUtils.trimToNull(query.getDateType()));
+        boolean signMonthMode = "SIGN".equalsIgnoreCase(StringUtils.trimToNull(query.getDateType()));
+        String normalizedBizType = StringUtils.trimToNull(bizType);
+        long total;
+        List<PerformanceFactSearchVo> rows;
+        if (commissionMode) {
+            total = factMapper.countCommissionSearchByContract(period, effectiveDeptIds,
+                normalizedBizType, keyword, filterEmployeeId, query.getSettled(), query.getRefundFilter());
+            rows = total == 0
+                ? List.of()
+                : factMapper.selectCommissionSearchByContract(period, effectiveDeptIds,
+                    normalizedBizType, keyword, filterEmployeeId, query.getSettled(), query.getRefundFilter(),
+                    offset, pageSize);
+        } else {
+            total = factMapper.countFactSearchByContract(period, effectiveDeptIds,
+                normalizedBizType, keyword, filterEmployeeId, query.getSettled(), query.getRefundFilter());
+            rows = total == 0
+                ? List.of()
+                : factMapper.selectFactSearchByContract(period, effectiveDeptIds,
+                    normalizedBizType, keyword, filterEmployeeId, query.getSettled(), query.getRefundFilter(),
+                    offset, pageSize);
+        }
         fillSearchConversion(rows);
 
         // 实收金额权限：仅总监/超管可见，经纪人/店长等角色返回空值
@@ -533,11 +550,51 @@ public class PerformanceQueryServiceImpl implements IPerformanceQueryService {
             }
         }
         PageResult<PerformanceFactSearchVo> result = new PageResult<>(rows, total);
-        // 汇总条：三个指标各按自身归属月统计（新签月/实收月/结佣月），跨页全量；
-        // 与列表行（合同全周期）口径不同，故合同数直接取列表 total
-        result.setSummary(buildSearchSummary(period, effectiveDeptIds, bizType, keyword, filterEmployeeId,
-            query.getSettled(), query.getRefundFilter(), seeReal, total));
+        // 汇总口径随时间维度变化：
+        // - SIGN（按新签月）：金额按合同全周期汇总，严格等于列表卡片金额之和；
+        // - COMMISSION（按结佣月）：只汇总所选结佣月，不跨月合并；
+        // - 未传 dateType（PC 旧口径）：保持各指标按自身归属月统计。
+        result.setSummary(signMonthMode
+            ? buildSearchSummaryFullPeriod(period, effectiveDeptIds, bizType, keyword, filterEmployeeId,
+                query.getSettled(), query.getRefundFilter(), seeReal, total)
+            : buildSearchSummary(period, effectiveDeptIds, bizType, keyword, filterEmployeeId,
+                query.getSettled(), query.getRefundFilter(), seeReal, total));
         return result;
+    }
+
+    /**
+     * 按新签月查询的汇总条：金额按合同全周期聚合，与列表卡片金额严格一致。
+     * 期间/部门/员工/类型/关键字只决定哪些合同入选；合同数取列表 total。
+     * 无实收查看权限时不返回实收汇总（与行数据置空一致）。
+     */
+    private Map<String, Object> buildSearchSummaryFullPeriod(String period, List<Long> deptIds, String bizType,
+                                                             String keyword, Long employeeId, Boolean settled,
+                                                             String refundFilter, boolean seeReal, long contractCount) {
+        List<Map<String, Object>> groups = factMapper.selectFactSearchSummaryFullPeriod(period, deptIds,
+            StringUtils.trimToNull(bizType), keyword, employeeId, settled, refundFilter);
+        Map<String, BigDecimal> factorMap = conversionFactorPort.factorsOf(groups.stream()
+            .map(g -> (String) g.get("bizType"))
+            .filter(Objects::nonNull)
+            .collect(Collectors.toSet()));
+        BigDecimal totalExpect = BigDecimal.ZERO;
+        BigDecimal totalExpectConverted = BigDecimal.ZERO;
+        BigDecimal totalReal = BigDecimal.ZERO;
+        for (Map<String, Object> g : groups) {
+            BigDecimal factor = conversionFactorPort.factorOf(factorMap, (String) g.get("bizType"));
+            BigDecimal expect = toDecimal(g.get("totalExpectAmount"));
+            BigDecimal real = toDecimal(g.get("totalRealAmount"));
+            totalExpect = totalExpect.add(expect);
+            totalExpectConverted = totalExpectConverted.add(conversionFactorPort.convert(expect, factor));
+            totalReal = totalReal.add(real);
+        }
+        Map<String, Object> summary = new HashMap<>();
+        summary.put("contractCount", contractCount);
+        summary.put("totalExpectAmount", totalExpect);
+        summary.put("totalExpectConvertedAmount", totalExpectConverted);
+        if (seeReal) {
+            summary.put("totalRealAmount", totalReal);
+        }
+        return summary;
     }
 
     /**
@@ -796,6 +853,42 @@ public class PerformanceQueryServiceImpl implements IPerformanceQueryService {
             ? List.of()
             : factMapper.selectSummaryPage(periodType, year, query.getQuarter(), effectiveDeptIds, filterEmployeeId, bizType, offset, pageSize);
         return new PageResult<>(rows, total);
+    }
+
+    /**
+     * 业绩汇总合计：与分页行同口径、同数据权限与筛选条件，跨全部行合计。
+     */
+    @Override
+    public PerformanceSummaryTotalVo summaryTotals(PerformanceSummaryBo query) {
+        PerformanceSummaryTotalVo result = new PerformanceSummaryTotalVo();
+        result.setTotalAmount(BigDecimal.ZERO);
+        result.setContractCount(0L);
+        result.setEmployeeCount(0L);
+        String periodType = query.getPeriodType();
+        String year = query.getYear();
+        if (StringUtils.isBlank(periodType) || StringUtils.isBlank(year)) {
+            return result;
+        }
+        PanjiaDataScopeResult scope = dataScopeService.resolve();
+        Long currentEmployeeId = resolveCurrentEmployeeId();
+        List<Long> effectiveDeptIds;
+        Long filterEmployeeId;
+        if (scope.isSelfOnly()) {
+            if (currentEmployeeId == null) {
+                return result;
+            }
+            effectiveDeptIds = null;
+            filterEmployeeId = currentEmployeeId;
+        } else {
+            // 未选门店=角色数据权限内全部门店合并；选了门店=该门店及其下级
+            effectiveDeptIds = DeptScopeUtils.resolveQueryDeptIds(
+                query.getDeptId(), deptService::selectDeptAndChildById, "业绩汇总");
+            filterEmployeeId = query.getEmployeeId();
+        }
+        PerformanceSummaryTotalVo total = factMapper.selectSummaryTotal(
+            year, query.getQuarter(), effectiveDeptIds, filterEmployeeId,
+            StringUtils.trimToNull(query.getBizType()));
+        return total == null ? result : total;
     }
 
     /**

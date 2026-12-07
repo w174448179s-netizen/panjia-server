@@ -9,6 +9,7 @@ import com.panjia.performance.domain.vo.PerformanceManageContractVo;
 import com.panjia.performance.domain.vo.PerformanceManageVo;
 import com.panjia.performance.domain.vo.PerformanceRankVo;
 import com.panjia.performance.domain.vo.PerformanceSearchDetailVo;
+import com.panjia.performance.domain.vo.PerformanceSummaryTotalVo;
 import com.panjia.performance.domain.vo.PerformanceSummaryVo;
 import com.panjia.performance.domain.vo.ReceivedContractMetricsVo;
 import com.panjia.performance.domain.vo.ReceivedFactDetailVo;
@@ -1866,6 +1867,7 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
                    COUNT(DISTINCT COALESCE(ar.employee_id::text, ar.emp_code)) AS "employeeCount",
                    COUNT(*) AS "detailCount"
             FROM contract_period cp
+            -- 金额始终按合同全周期聚合；期间只决定哪些合同进入结果
             JOIN all_rows ar ON ar.biz_key = cp.biz_key
             LEFT JOIN reversed_expect re ON re.source_key = ar.source_key
             LEFT JOIN reversed_real rr ON rr.source_key = ar.source_key AND ar.src = 'R'
@@ -2098,7 +2100,8 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
      * </ul>
      * 不分页，按业务类型分组返回三组金额，折算后合计由 Service 按类型系数折算累加。
      * <p>
-     * settled 仅作用于结佣这一组（已结佣＝APPROVED 明细；未结佣＝非 APPROVED 明细）；
+     * settled 对所有指标生效：新签/实收按合同级结佣状态过滤（与列表一致），
+     * 结佣组按明细级状态过滤（已结佣＝APPROVED 明细；未结佣＝非 APPROVED 明细）；
      * 合同数由调用方以列表 total 提供（不再由本查询返回）。
      */
     @Select("""
@@ -2131,6 +2134,21 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
                 AND (f.contract_no ILIKE CONCAT('%', #{keyword}::text, '%')
                   OR f.order_no ILIKE CONCAT('%', #{keyword}::text, '%')
                   OR f.property_address ILIKE CONCAT('%', #{keyword}::text, '%'))
+              </if>
+              <!-- 结佣状态筛选（与列表同口径，合同级）：存在任一已审批结佣单即算已结佣 -->
+              <if test="settled != null and settled == true">
+                AND EXISTS (
+                  SELECT 1 FROM pj_commission_application ca
+                  WHERE ca.contract_no IN (f.contract_no, f.order_no)
+                    AND ca.status IN ('APPROVED', 'LOCKED', 'CLOSED')
+                )
+              </if>
+              <if test="settled != null and settled == false">
+                AND NOT EXISTS (
+                  SELECT 1 FROM pj_commission_application ca
+                  WHERE ca.contract_no IN (f.contract_no, f.order_no)
+                    AND ca.status IN ('APPROVED', 'LOCKED', 'CLOSED')
+                )
               </if>
               <!-- 退单三态筛选（合同级已退单口径） -->
               <if test="refundFilter == 'REFUND'">
@@ -2178,6 +2196,21 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
                 AND (rc.contract_no ILIKE CONCAT('%', #{keyword}::text, '%')
                   OR rc.order_no ILIKE CONCAT('%', #{keyword}::text, '%')
                   OR rc.property_address ILIKE CONCAT('%', #{keyword}::text, '%'))
+              </if>
+              <!-- 结佣状态筛选（与列表同口径，合同级）：存在任一已审批结佣单即算已结佣 -->
+              <if test="settled != null and settled == true">
+                AND EXISTS (
+                  SELECT 1 FROM pj_commission_application ca
+                  WHERE ca.contract_no IN (rc.contract_no, rc.order_no)
+                    AND ca.status IN ('APPROVED', 'LOCKED', 'CLOSED')
+                )
+              </if>
+              <if test="settled != null and settled == false">
+                AND NOT EXISTS (
+                  SELECT 1 FROM pj_commission_application ca
+                  WHERE ca.contract_no IN (rc.contract_no, rc.order_no)
+                    AND ca.status IN ('APPROVED', 'LOCKED', 'CLOSED')
+                )
               </if>
               <!-- 退单三态筛选（合同级已退单口径） -->
               <if test="refundFilter == 'REFUND'">
@@ -2257,6 +2290,301 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
         </script>
         """)
     List<Map<String, Object>> selectFactSearchSummary(
+            @Param("period") String period,
+            @Param("deptIds") Collection<Long> deptIds,
+            @Param("bizType") String bizType,
+            @Param("keyword") String keyword,
+            @Param("employeeId") Long employeeId,
+            @Param("settled") Boolean settled,
+            @Param("refundFilter") String refundFilter);
+
+    /**
+     * 完整业绩查询（按新签月）·合同全周期汇总，与 {@link #selectFactSearchByContract} 金额严格同源：
+     * <p>
+     * 期间/部门/员工/类型/关键字只决定哪些合同入选（kf），金额始终按合同全周期聚合，
+     * 因此「汇总金额」等于「列表各合同行金额之和」，便于手机端理解。
+     * 结佣状态与退单按合同级过滤，与列表的 settled / refundFilter 口径一致。
+     *
+     * @return 按业务类型分组：{@code totalExpectAmount} / {@code totalRealAmount} / {@code contractCount}
+     */
+    @Select("""
+        <script>
+        WITH all_rows AS (
+            SELECT CASE WHEN f.biz_type IN ('一手房','房产金融','家装荐客','金融') THEN COALESCE(NULLIF(f.order_no,''), NULLIF(f.contract_no,'')) ELSE COALESCE(NULLIF(f.contract_no,''), NULLIF(f.order_no,'')) END AS biz_key,
+                   f.period AS period,
+                   f.dept_id AS dept_id,
+                   f.employee_id AS employee_id,
+                   f.biz_type AS biz_type,
+                   f.order_no AS order_no,
+                   f.contract_no AS contract_no,
+                   f.property_address AS property_address,
+                   f.performance_amount AS amount,
+                   'E' AS src
+            FROM pj_perf_fact f
+            WHERE f.fact_status = 'ACTIVE'
+              AND f.fact_type = 'PERF_EXPECT'
+              AND COALESCE(f.order_no, f.contract_no) IS NOT NULL
+            UNION ALL
+            SELECT CASE WHEN rc.biz_type IN ('一手房','房产金融','家装荐客','金融') THEN COALESCE(NULLIF(rc.order_no,''), NULLIF(rc.contract_no,'')) ELSE COALESCE(NULLIF(rc.contract_no,''), NULLIF(rc.order_no,'')) END,
+                   rd.period,
+                   COALESCE(rd.dept_id, rc.dept_id),
+                   e.employee_id,
+                   rc.biz_type,
+                   rc.order_no,
+                   rc.contract_no,
+                   rc.property_address,
+                   rd.performance_amount,
+                   'R'
+            FROM pj_received_detail rd
+            JOIN pj_received_contract rc ON rc.id = rd.contract_id
+            LEFT JOIN pj_people_employee e ON e.employee_code = rd.employee_external_code
+            WHERE rd.detail_status = 'ACTIVE'
+              AND COALESCE(rc.order_no, rc.contract_no) IS NOT NULL
+        ),
+        kf AS (
+            -- 期间/部门/员工/类型/关键字只决定哪些合同入选，不限制金额汇总周期
+            SELECT * FROM all_rows
+            WHERE 1 = 1
+            <if test="period != null and period != ''">
+              AND period = #{period}
+            </if>
+            <if test="deptIds != null and deptIds.size() > 0">
+              AND dept_id IN
+              <foreach collection="deptIds" item="scopeDeptId" open="(" separator="," close=")">#{scopeDeptId}</foreach>
+            </if>
+            <if test="deptIds != null and deptIds.size() == 0">AND 1 = 0</if>
+            <if test="employeeId != null">
+              AND employee_id = #{employeeId}
+            </if>
+            <if test="bizType != null and bizType != ''">
+              AND biz_type = #{bizType}
+            </if>
+            <if test="keyword != null and keyword != ''">
+              AND (contract_no ILIKE CONCAT('%', #{keyword}::text, '%')
+                OR order_no ILIKE CONCAT('%', #{keyword}::text, '%')
+                OR property_address ILIKE CONCAT('%', #{keyword}::text, '%'))
+            </if>
+        ),
+        contract_period AS (
+            SELECT biz_key, MAX(period) AS max_period
+            FROM kf
+            GROUP BY 1
+        ),
+        fact_agg AS (
+            SELECT cp.biz_key AS biz_key,
+                   MAX(ar.contract_no) AS contract_no,
+                   MAX(ar.order_no) AS order_no,
+                   MAX(ar.biz_type) AS biz_type,
+                   COALESCE(SUM(CASE WHEN ar.src = 'E' THEN ar.amount ELSE 0 END), 0) AS expect_amount,
+                   COALESCE(SUM(CASE WHEN ar.src = 'R' THEN ar.amount ELSE 0 END), 0) AS real_amount
+            FROM contract_period cp
+            -- 金额始终按合同全周期聚合，与列表行 expectAmount / realAmount 完全同源
+            JOIN all_rows ar ON ar.biz_key = cp.biz_key
+            <if test="employeeId != null">
+              WHERE ar.employee_id = #{employeeId}
+            </if>
+            GROUP BY cp.biz_key
+        )
+        SELECT fa.biz_type AS "bizType",
+               COALESCE(SUM(fa.expect_amount), 0) AS "totalExpectAmount",
+               COALESCE(SUM(fa.real_amount), 0) AS "totalRealAmount",
+               COUNT(*) AS "contractCount"
+        FROM fact_agg fa
+        WHERE 1 = 1
+          <!-- 结佣状态（合同级，与列表一致）：存在任一已审批结佣单即算已结佣 -->
+          <if test="settled != null and settled == true">
+            AND EXISTS (
+              SELECT 1 FROM pj_commission_application ca
+              WHERE ca.contract_no IN (fa.contract_no, fa.order_no)
+                AND ca.status IN ('APPROVED', 'LOCKED', 'CLOSED')
+            )
+          </if>
+          <if test="settled != null and settled == false">
+            AND NOT EXISTS (
+              SELECT 1 FROM pj_commission_application ca
+              WHERE ca.contract_no IN (fa.contract_no, fa.order_no)
+                AND ca.status IN ('APPROVED', 'LOCKED', 'CLOSED')
+            )
+          </if>
+          <!-- 退单三态筛选（合同级已退单口径） -->
+          <if test="refundFilter == 'REFUND'">
+            AND EXISTS (
+              SELECT 1 FROM pj_perf_refund r
+              WHERE r.status = 'EXECUTED'
+                AND (r.contract_no = fa.contract_no
+                     OR (r.order_no IS NOT NULL AND r.order_no &lt;&gt; '' AND r.order_no = fa.order_no))
+            )
+          </if>
+          <if test="refundFilter == 'NORMAL'">
+            AND NOT EXISTS (
+              SELECT 1 FROM pj_perf_refund r
+              WHERE r.status = 'EXECUTED'
+                AND (r.contract_no = fa.contract_no
+                     OR (r.order_no IS NOT NULL AND r.order_no &lt;&gt; '' AND r.order_no = fa.order_no))
+            )
+          </if>
+        GROUP BY fa.biz_type
+        </script>
+        """)
+    List<Map<String, Object>> selectFactSearchSummaryFullPeriod(
+            @Param("period") String period,
+            @Param("deptIds") Collection<Long> deptIds,
+            @Param("bizType") String bizType,
+            @Param("keyword") String keyword,
+            @Param("employeeId") Long employeeId,
+            @Param("settled") Boolean settled,
+            @Param("refundFilter") String refundFilter);
+
+    /**
+     * 完整业绩查询·按结佣月查询记录（分页）。
+     * <p>
+     * 数据源为 {@code pj_commission_item}（status &lt;&gt; REVERSED），按「业务键 + 结佣月」
+     * 聚合保证不同结佣月不合并；金额为该月结佣金额合计，与汇总条「结佣合计（结佣月）」
+     * 同口径、同筛选条件，保证列表行金额之和等于汇总金额。
+     * 业务键口径与 {@link #selectFactSearchByContract} 一致。
+     */
+    @Select("""
+        <script>
+        WITH items AS (
+            SELECT CASE WHEN ci.biz_type IN ('一手房','房产金融','家装荐客','金融')
+                        THEN COALESCE(NULLIF(ci.order_no,''), NULLIF(ci.contract_no,''))
+                        ELSE COALESCE(NULLIF(ci.contract_no,''), NULLIF(ci.order_no,'')) END AS biz_key,
+                   ci.contract_no, ci.order_no, ci.biz_type, ci.property_address,
+                   ci.period, ci.amount, ci.status, ci.employee_id, ci.business_date
+            FROM pj_commission_item ci
+            WHERE ci.status &lt;&gt; 'REVERSED'
+              AND COALESCE(ci.order_no, ci.contract_no) IS NOT NULL
+              <if test="period != null and period != ''">
+                AND ci.period = #{period}
+              </if>
+              <if test="deptIds != null and deptIds.size() > 0">
+                AND ci.dept_id IN
+                <foreach collection="deptIds" item="scopeDeptId" open="(" separator="," close=")">#{scopeDeptId}</foreach>
+              </if>
+              <if test="deptIds != null and deptIds.size() == 0">AND 1 = 0</if>
+              <if test="employeeId != null">
+                AND ci.employee_id = #{employeeId}
+              </if>
+              <if test="bizType != null and bizType != ''">
+                AND ci.biz_type = #{bizType}
+              </if>
+              <if test="keyword != null and keyword != ''">
+                AND (ci.contract_no ILIKE CONCAT('%', #{keyword}::text, '%')
+                  OR ci.order_no ILIKE CONCAT('%', #{keyword}::text, '%')
+                  OR ci.property_address ILIKE CONCAT('%', #{keyword}::text, '%'))
+              </if>
+              <if test="settled != null and settled == true">
+                AND ci.status = 'APPROVED'
+              </if>
+              <if test="settled != null and settled == false">
+                AND ci.status &lt;&gt; 'APPROVED'
+              </if>
+              <if test="refundFilter == 'REFUND'">
+                AND EXISTS (
+                  SELECT 1 FROM pj_perf_refund r
+                  WHERE r.status = 'EXECUTED'
+                    AND (r.contract_no = ci.contract_no
+                         OR (r.order_no IS NOT NULL AND r.order_no &lt;&gt; '' AND r.order_no = ci.order_no))
+                )
+              </if>
+              <if test="refundFilter == 'NORMAL'">
+                AND NOT EXISTS (
+                  SELECT 1 FROM pj_perf_refund r
+                  WHERE r.status = 'EXECUTED'
+                    AND (r.contract_no = ci.contract_no
+                         OR (r.order_no IS NOT NULL AND r.order_no &lt;&gt; '' AND r.order_no = ci.order_no))
+                )
+              </if>
+        )
+        SELECT MAX(contract_no) AS "contractNo",
+               MAX(order_no) AS "orderNo",
+               MAX(biz_type) AS "bizType",
+               MAX(property_address) AS "propertyAddress",
+               MAX(business_date) AS "signDate",
+               period AS "period",
+               COALESCE(SUM(amount), 0) AS "commissionAmount",
+               COUNT(DISTINCT employee_id) AS "employeeCount",
+               COUNT(*) AS "detailCount",
+               CASE WHEN BOOL_OR(status = 'APPROVED') THEN 'APPROVED' ELSE 'PENDING' END AS "commissionStatus"
+        FROM items
+        -- 按结佣月分行，不同月份不合并到一起
+        GROUP BY biz_key, period
+        ORDER BY period DESC, "commissionAmount" DESC, "contractNo"
+        LIMIT #{pageSize} OFFSET #{offset}
+        </script>
+        """)
+    List<PerformanceFactSearchVo> selectCommissionSearchByContract(
+            @Param("period") String period,
+            @Param("deptIds") Collection<Long> deptIds,
+            @Param("bizType") String bizType,
+            @Param("keyword") String keyword,
+            @Param("employeeId") Long employeeId,
+            @Param("settled") Boolean settled,
+            @Param("refundFilter") String refundFilter,
+            @Param("offset") long offset,
+            @Param("pageSize") int pageSize);
+
+    /**
+     * 完整业绩查询·按结佣月查询的记录数（分页 total，按「业务键 + 结佣月」去重）。
+     * <p>
+     * 条件口径与 {@link #selectCommissionSearchByContract} 完全一致。
+     */
+    @Select("""
+        <script>
+        SELECT COUNT(*)
+        FROM (
+        SELECT DISTINCT CASE WHEN ci.biz_type IN ('一手房','房产金融','家装荐客','金融')
+                             THEN COALESCE(NULLIF(ci.order_no,''), NULLIF(ci.contract_no,''))
+                             ELSE COALESCE(NULLIF(ci.contract_no,''), NULLIF(ci.order_no,'')) END AS biz_key,
+                        ci.period AS period
+        FROM pj_commission_item ci
+        WHERE ci.status &lt;&gt; 'REVERSED'
+          AND COALESCE(ci.order_no, ci.contract_no) IS NOT NULL
+          <if test="period != null and period != ''">
+            AND ci.period = #{period}
+          </if>
+          <if test="deptIds != null and deptIds.size() > 0">
+            AND ci.dept_id IN
+            <foreach collection="deptIds" item="scopeDeptId" open="(" separator="," close=")">#{scopeDeptId}</foreach>
+          </if>
+          <if test="deptIds != null and deptIds.size() == 0">AND 1 = 0</if>
+          <if test="employeeId != null">
+            AND ci.employee_id = #{employeeId}
+          </if>
+          <if test="bizType != null and bizType != ''">
+            AND ci.biz_type = #{bizType}
+          </if>
+          <if test="keyword != null and keyword != ''">
+            AND (ci.contract_no ILIKE CONCAT('%', #{keyword}::text, '%')
+              OR ci.order_no ILIKE CONCAT('%', #{keyword}::text, '%')
+              OR ci.property_address ILIKE CONCAT('%', #{keyword}::text, '%'))
+          </if>
+          <if test="settled != null and settled == true">
+            AND ci.status = 'APPROVED'
+          </if>
+          <if test="settled != null and settled == false">
+            AND ci.status &lt;&gt; 'APPROVED'
+          </if>
+          <if test="refundFilter == 'REFUND'">
+            AND EXISTS (
+              SELECT 1 FROM pj_perf_refund r
+              WHERE r.status = 'EXECUTED'
+                AND (r.contract_no = ci.contract_no
+                     OR (r.order_no IS NOT NULL AND r.order_no &lt;&gt; '' AND r.order_no = ci.order_no))
+            )
+          </if>
+          <if test="refundFilter == 'NORMAL'">
+            AND NOT EXISTS (
+              SELECT 1 FROM pj_perf_refund r
+              WHERE r.status = 'EXECUTED'
+                AND (r.contract_no = ci.contract_no
+                     OR (r.order_no IS NOT NULL AND r.order_no &lt;&gt; '' AND r.order_no = ci.order_no))
+            )
+          </if>
+        ) t
+        </script>
+        """)
+    long countCommissionSearchByContract(
             @Param("period") String period,
             @Param("deptIds") Collection<Long> deptIds,
             @Param("bizType") String bizType,
@@ -2738,6 +3066,45 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
         """)
     long countSummary(
             @Param("periodType") String periodType,
+            @Param("year") String year,
+            @Param("quarter") Integer quarter,
+            @Param("deptIds") Collection<Long> deptIds,
+            @Param("employeeId") Long employeeId,
+            @Param("bizType") String bizType);
+
+    /**
+     * 业绩汇总合计（与 {@link #selectSummaryPage} 同口径、同筛选条件，跨全部行合计）。
+     */
+    @Select("""
+        <script>
+        SELECT COALESCE(SUM(f.performance_amount), 0) AS "totalAmount",
+               COUNT(DISTINCT CASE
+                   WHEN f.biz_type IN ('一手房','房产金融','家装荐客','金融')
+                       THEN COALESCE(NULLIF(f.order_no, ''), NULLIF(f.contract_no, ''))
+                   ELSE COALESCE(NULLIF(f.contract_no, ''), NULLIF(f.order_no, ''))
+               END) AS "contractCount",
+               COUNT(DISTINCT f.employee_id) AS "employeeCount"
+        FROM pj_perf_fact f
+        WHERE f.fact_status = 'ACTIVE'
+          AND f.fact_type = 'PERF_EXPECT'
+          AND f.period LIKE #{year}::text || '-%'
+          <if test="quarter != null">
+            AND (CAST(SUBSTRING(f.period, 6, 2) AS INT) - 1) / 3 + 1 = #{quarter}
+          </if>
+          <if test="deptIds != null and deptIds.size() > 0">
+            AND f.dept_id IN
+            <foreach collection="deptIds" item="scopeDeptId" open="(" separator="," close=")">#{scopeDeptId}</foreach>
+          </if>
+          <if test="deptIds != null and deptIds.size() == 0">AND 1 = 0</if>
+          <if test="employeeId != null">
+            AND f.employee_id = #{employeeId}
+          </if>
+          <if test="bizType != null and bizType != ''">
+            AND f.biz_type = #{bizType}
+          </if>
+        </script>
+        """)
+    PerformanceSummaryTotalVo selectSummaryTotal(
             @Param("year") String year,
             @Param("quarter") Integer quarter,
             @Param("deptIds") Collection<Long> deptIds,
