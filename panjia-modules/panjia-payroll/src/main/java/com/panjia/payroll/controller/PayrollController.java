@@ -177,14 +177,14 @@ public class PayrollController {
     }
 
     /** 导出用：指定期间全部结佣明细（不限门店/员工） */
-    @SaCheckPermission("payroll:detail:list")
+    @SaCheckPermission("payroll:detail:export")
     @GetMapping("/all-commission")
     public R<List<CommissionItemDTO>> allCommission(@RequestParam String period) {
         return R.ok(batchService.listAllCommissionForExport(period));
     }
 
     /** 导出用：指定期间全部新签明细（不限门店/员工） */
-    @SaCheckPermission("payroll:batch:add")
+    @SaCheckPermission("payroll:detail:export")
     @GetMapping("/all-newsign")
     public R<List<CommissionItemDTO>> allNewSign(@RequestParam String period) {
         return R.ok(batchService.listAllNewSignForExport(period));
