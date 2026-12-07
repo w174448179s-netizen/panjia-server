@@ -1,16 +1,20 @@
 package org.dromara.system.controller.system;
 
 
+import cn.dev33.satoken.annotation.SaCheckLogin;
 import cn.dev33.satoken.annotation.SaCheckPermission;
+import cn.dev33.satoken.stp.StpUtil;
 import jakarta.validation.constraints.NotEmpty;
 import lombok.RequiredArgsConstructor;
 import org.dromara.common.core.domain.PageResult;
 import org.dromara.common.core.domain.R;
+import org.dromara.common.core.exception.ServiceException;
 import org.dromara.common.core.validate.QueryGroup;
 import org.dromara.common.json.utils.JsonUtils;
 import org.dromara.common.log.annotation.Log;
 import org.dromara.common.log.enums.BusinessType;
 import org.dromara.common.mybatis.core.page.PageQuery;
+import org.dromara.common.satoken.utils.LoginHelper;
 import org.dromara.common.web.core.BaseController;
 import org.dromara.system.domain.SysOssExt;
 import org.dromara.system.domain.bo.SysOssBo;
@@ -53,12 +57,10 @@ public class SysOssController extends BaseController {
     }
 
     /**
-     * 查询OSS对象基于id串
-     *
-     * @param ossIds OSS对象ID串
-     * @return OSS 对象列表
+     * 查询OSS对象基于id串。
+     * <p>附件回显属于所有登录用户的通用能力，不再按角色配置按钮权限。
      */
-    @SaCheckPermission("system:oss:query")
+    @SaCheckLogin
     @GetMapping("/listByIds/{ossIds}")
     public R<List<SysOssVo>> listByIds(@NotEmpty(message = "主键不能为空")
                                        @PathVariable Long[] ossIds) {
@@ -67,12 +69,10 @@ public class SysOssController extends BaseController {
     }
 
     /**
-     * 上传OSS对象存储
-     *
-     * @param file 文件
-     * @return 上传结果
+     * 上传OSS对象存储。
+     * <p>文件上传是所有登录角色的通用能力，避免每个业务菜单重复配置上传按钮权限。
      */
-    @SaCheckPermission("system:oss:upload")
+    @SaCheckLogin
     @Log(title = "OSS对象存储", businessType = BusinessType.INSERT)
     @PostMapping(value = "/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public R<SysOssUploadVo> upload(@RequestPart("file") MultipartFile file, @RequestParam(value = "ossExt", required = false) String ossExtJson) {
@@ -82,28 +82,34 @@ public class SysOssController extends BaseController {
     }
 
     /**
-     * 下载OSS对象
-     *
-     * @param ossId OSS对象ID
-     * @throws IOException IO 异常
+     * 下载OSS对象。
+     * <p>附件下载属于所有登录用户的通用能力。
      */
-    @SaCheckPermission("system:oss:download")
+    @SaCheckLogin
     @GetMapping("/download/{ossId}")
     public ResponseEntity<byte[]> download(@PathVariable Long ossId) throws IOException {
         return ossService.download(ossId);
     }
 
     /**
-     * 删除OSS对象存储
-     *
-     * @param ossIds OSS对象ID串
-     * @return 操作结果
+     * 删除OSS对象存储。
+     * <p>登录用户可删除本人上传的附件；拥有 {@code system:oss:remove} 的管理角色可删除任意附件。
      */
-    @SaCheckPermission("system:oss:remove")
+    @SaCheckLogin
     @Log(title = "OSS对象存储", businessType = BusinessType.DELETE)
     @DeleteMapping("/{ossIds}")
     public R<Void> remove(@NotEmpty(message = "主键不能为空")
                           @PathVariable Long[] ossIds) {
+        Long userId = LoginHelper.getUserId();
+        boolean canManage = LoginHelper.isSuperAdmin() || StpUtil.hasPermission("system:oss:remove");
+        if (!canManage) {
+            for (Long ossId : ossIds) {
+                SysOssVo oss = ossService.getById(ossId);
+                if (oss != null && !userId.equals(oss.getCreateBy())) {
+                    throw new ServiceException("只能删除本人上传的附件");
+                }
+            }
+        }
         return toAjax(ossService.deleteWithValidByIds(List.of(ossIds), true));
     }
 
