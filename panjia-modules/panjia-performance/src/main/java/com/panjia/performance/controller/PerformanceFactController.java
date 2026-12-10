@@ -176,7 +176,7 @@ public class PerformanceFactController extends BaseController {
     @SaCheckPermission("perf:fact:list")
     @GetMapping("/search/details")
     public R<List<PerformanceSearchDetailVo>> searchDetails(@Validated PerformanceSearchDetailBo query) {
-        return R.ok(queryService.searchDetails(query.getBizNo()));
+        return R.ok(queryService.searchDetails(query.getBizNo(), query.getPeriod()));
     }
 
     /**

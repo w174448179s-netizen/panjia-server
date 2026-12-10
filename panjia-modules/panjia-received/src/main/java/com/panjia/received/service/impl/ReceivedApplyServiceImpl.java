@@ -1012,29 +1012,24 @@ public class ReceivedApplyServiceImpl implements IReceivedApplyService, Received
                     existing = null;
                 }
                 if (existing != null) {
-                    // DRAFT/SUBMITTED：整单从严，新事实并入人工审批流程
+                    // 审批中：后导文件已覆盖旧明细（旧行置 SUPERSEDED），此处必须按最新 ACTIVE 明细
+                    // 重算单据金额/条数，不能累加本次到账——否则同一订单重导会重复计账（2026-12-09）
                     bindFacts(factIds, existing.getId());
-                    existing.setItemCount((existing.getItemCount() == null ? 0 : existing.getItemCount())
-                        + rows.size());
-                    existing.setReceivedAmount(
-                        (existing.getReceivedAmount() == null ? BigDecimal.ZERO : existing.getReceivedAmount())
-                            .add(realSum));
-                    existing.setExpectedAmount(expectedAmount);
                     if (existing.getDeptId() == null) {
                         existing.setDeptId(uniqueDeptId);
                     }
                     if (StringUtils.isBlank(existing.getBizType()) && contract != null) {
                         existing.setBizType(contract.getBizType());
                     }
-                    applyMapper.updateById(existing);
-                    log.info("[实收审批] 贝壳实收事实合并入既有审批单：applyId={}, orderNo={}",
-                        existing.getId(), orderNo);
+                    refreshTotals(existing);
+                    log.info("[实收审批] 贝壳实收事实按最新明细重算既有审批单：applyId={}, orderNo={}, received={}",
+                        existing.getId(), orderNo, existing.getReceivedAmount());
                     if (existing.getStatus() == ReceivedApplyStatus.SUBMITTED) {
-                        // 在审单并入本次到账：批次问题清单体现该订单仍卡在人工审批中
+                        // 在审单重算后仍卡人工审批：批次问题清单体现该订单最新到账与新签口径
                         importBatchWritePort.recordBatchIssue(batchId, ISSUE_TYPE_MANUAL_APPROVAL,
-                            "订单 " + orderNo + "，本次到账 " + amtText(realSum) + " 元已并入审批中的实收单 "
-                                + existing.getApplyNo() + "（累计到账 " + amtText(existing.getReceivedAmount())
-                                + " 元 / 新签 " + amtText(expectedAmount) + " 元），待人工审批");
+                            "订单 " + orderNo + "，已按本次导入覆盖并重算审批中的实收单 "
+                                + existing.getApplyNo() + "（到账 " + amtText(existing.getReceivedAmount())
+                                + " 元 / 新签 " + amtText(existing.getExpectedAmount()) + " 元），待人工审批");
                     }
                     continue;
                 }

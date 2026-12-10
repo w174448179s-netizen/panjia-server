@@ -70,6 +70,9 @@ public class PerfRefundServiceImpl implements IPerfRefundService {
     private static final String WF_STATUS_TERMINATION = "termination";
     private static final String WF_STATUS_CANCEL = "cancel";
 
+    /** 订单号优先的业务类型（与前端 resolveBizNo、SQL 聚合口径一致） */
+    private static final Set<String> BIZ_TYPE_ORDER_FIRST = Set.of("一手房", "房产金融", "家装荐客", "金融");
+
     private final PerfRefundMapper refundMapper;
     private final PerformanceFactMapper factMapper;
     private final ApprovalPort approvalPort;
@@ -179,7 +182,8 @@ public class PerfRefundServiceImpl implements IPerfRefundService {
             throw new ServiceException("退单缺少合同号");
         }
         List<PerformanceFact> facts = loadRefundableExpectFacts(contractNo, orderNo);
-        List<PerformanceFactSummaryDTO> reals = loadRefundableRealFacts(contractNo, orderNo);
+        List<PerformanceFactSummaryDTO> reals = loadRefundableRealFacts(contractNo, orderNo,
+            facts.isEmpty() ? null : facts.get(0).getBizType());
 
         BigDecimal expectAmount = MoneyUtil.round2(facts.stream()
             .map(f -> f.getPerformanceAmount().negate())
@@ -268,7 +272,8 @@ public class PerfRefundServiceImpl implements IPerfRefundService {
             throw new ServiceException(blocked);
         }
 
-        List<PerformanceFactSummaryDTO> reals = loadRefundableRealFacts(contractNo, dto.getOrderNo());
+        List<PerformanceFactSummaryDTO> reals = loadRefundableRealFacts(contractNo, dto.getOrderNo(),
+            facts.get(0).getBizType());
 
         // 3. 组装退单
         PerformanceFact first = facts.get(0);
@@ -354,8 +359,9 @@ public class PerfRefundServiceImpl implements IPerfRefundService {
             .collect(Collectors.toList());
     }
 
-    /** 可退实收明细：合同（+订单）下 ACTIVE、正金额的 PERF_REAL 明细 */
-    private List<PerformanceFactSummaryDTO> loadRefundableRealFacts(String contractNo, String orderNo) {
+    /** 可退实收明细：合同（+订单）下 ACTIVE、正金额的 PERF_REAL 明细；按统一业务键排除同合同号下其他业务 */
+    private List<PerformanceFactSummaryDTO> loadRefundableRealFacts(String contractNo, String orderNo,
+                                                                    String bizType) {
         ReceivedRealFactPort port = receivedRealFactPortProvider.getIfAvailable();
         if (port == null) {
             return List.of();
@@ -367,10 +373,12 @@ public class PerfRefundServiceImpl implements IPerfRefundService {
         }
         List<PerformanceFactSummaryDTO> reals = port.findActiveByBizKeys(keys);
         String orderKey = StringUtils.isBlank(orderNo) ? null : orderNo.trim();
+        String bizKey = resolveBizKey(bizType, orderNo, contractNo);
         return reals.stream()
             .filter(r -> r.getAmount() != null && r.getAmount().signum() > 0)
             .filter(r -> orderKey == null || orderKey.equals(r.getOrderNo())
                 || orderKey.equals(r.getContractNo()))
+            .filter(r -> bizKey.equals(resolveBizKey(r.getBizType(), r.getOrderNo(), r.getContractNo())))
             .collect(Collectors.toList());
     }
 
@@ -511,7 +519,7 @@ public class PerfRefundServiceImpl implements IPerfRefundService {
         List<Long> refundRealDetailIds = new ArrayList<>();
         if (port != null) {
             List<PerformanceFactSummaryDTO> reals = loadRefundableRealFacts(
-                refund.getContractNo(), refund.getOrderNo());
+                refund.getContractNo(), refund.getOrderNo(), refund.getBizType());
             for (PerformanceFactSummaryDTO real : reals) {
                 BigDecimal negative = MoneyUtil.round2(real.getAmount().negate());
                 Long newDetailId = port.createRefundDetail(
@@ -616,7 +624,7 @@ public class PerfRefundServiceImpl implements IPerfRefundService {
                 .map(PerformanceFact::getPerformanceAmount)
                 .reduce(BigDecimal.ZERO, BigDecimal::add)));
             // 负到账可能在其他批次（理房通），此刻先按已有负实收明细回填，收到实收批次后再刷新
-            refund.setRealAmount(sumNegativeReceived(contractNo, orderNo, refundPeriod));
+            refund.setRealAmount(sumNegativeReceived(contractNo, orderNo, refund.getBizType(), refundPeriod));
             refund.setReason("贝壳导入退单（系统自动生成，无需审批）");
             refund.setStatus(AdjustStatus.EXECUTED);
             refund.setApplicantId(opId);
@@ -707,7 +715,7 @@ public class PerfRefundServiceImpl implements IPerfRefundService {
         }
         // 条件 2：负实收必须已到位
         if (sumNegativeReceived(refund.getContractNo(), refund.getOrderNo(),
-            refund.getRefundPeriod()).signum() == 0) {
+            refund.getBizType(), refund.getRefundPeriod()).signum() == 0) {
             log.info("[退单-导入登记] 负实收未到位，暂不产生负结佣：refundNo={}, contractNo={}, period={}",
                 refund.getRefundNo(), refund.getContractNo(), refund.getRefundPeriod());
             return;
@@ -787,7 +795,8 @@ public class PerfRefundServiceImpl implements IPerfRefundService {
         int updated = 0;
         for (PerfRefund record : records) {
             // 回填「冲减实收」：负到账合计
-            BigDecimal real = sumNegativeReceived(record.getContractNo(), record.getOrderNo(), period);
+            BigDecimal real = sumNegativeReceived(record.getContractNo(), record.getOrderNo(),
+                record.getBizType(), period);
             if (real.signum() != 0 && (record.getRealAmount() == null
                 || record.getRealAmount().compareTo(real) != 0)) {
                 record.setRealAmount(real);
@@ -801,7 +810,7 @@ public class PerfRefundServiceImpl implements IPerfRefundService {
     }
 
     /** 某合同/订单在指定退单月的负实收明细合计（负数）；无实收明细返回 0 */
-    private BigDecimal sumNegativeReceived(String contractNo, String orderNo, String period) {
+    private BigDecimal sumNegativeReceived(String contractNo, String orderNo, String bizType, String period) {
         ReceivedRealFactPort port = receivedRealFactPortProvider.getIfAvailable();
         if (port == null) {
             return BigDecimal.ZERO;
@@ -817,12 +826,27 @@ public class PerfRefundServiceImpl implements IPerfRefundService {
             return BigDecimal.ZERO;
         }
         String orderKey = StringUtils.isBlank(orderNo) ? null : orderNo.trim();
+        String bizKey = resolveBizKey(bizType, orderNo, contractNo);
         return MoneyUtil.round2(port.findActiveByBizKeys(keys).stream()
             .filter(r -> r.getAmount() != null && r.getAmount().signum() < 0)
             .filter(r -> period == null || period.equals(r.getPeriod()))
             .filter(r -> orderKey == null || orderKey.equals(r.getOrderNo()))
+            .filter(r -> bizKey.equals(resolveBizKey(r.getBizType(), r.getOrderNo(), r.getContractNo())))
             .map(r -> r.getAmount())
             .reduce(BigDecimal.ZERO, BigDecimal::add));
+    }
+
+    /**
+     * 统一业务键：一手房/房产金融/家装荐客/金融订单号优先，其余合同号优先（各自为空回退另一列）。
+     * 与前端 resolveBizNo、SQL 聚合口径一致。
+     */
+    private static String resolveBizKey(String bizType, String orderNo, String contractNo) {
+        String order = StringUtils.trimToEmpty(orderNo);
+        String contract = StringUtils.trimToEmpty(contractNo);
+        if (BIZ_TYPE_ORDER_FIRST.contains(StringUtils.trimToEmpty(bizType))) {
+            return order.isEmpty() ? contract : order;
+        }
+        return contract.isEmpty() ? order : contract;
     }
 
     private PerfRefund requireRefund(Long id) {

@@ -10,6 +10,7 @@ import com.panjia.received.service.IReceivedApplyService;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.dromara.common.core.exception.ServiceException;
 import org.dromara.common.core.utils.StringUtils;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -55,6 +56,12 @@ public class LfMatchService {
             return stats;
         }
         for (String contractNo : contractNos.stream().filter(StringUtils::isNotBlank).distinct().toList()) {
+            // 人工匹配后不再参与自动匹配，保留人工结论与备注
+            LfMatchResult existing = matchResultMapper.selectOne(new LambdaQueryWrapper<LfMatchResult>()
+                .eq(LfMatchResult::getContractNo, contractNo).last("LIMIT 1"));
+            if (existing != null && "MANUAL".equals(existing.getMatchMode())) {
+                continue;
+            }
             stats.contractCount++;
             boolean decoration = matchDecoration(contractNo, operatorId, stats);
             boolean normal = matchNormal(contractNo, stats);
@@ -66,6 +73,40 @@ public class LfMatchService {
             }
         }
         return stats;
+    }
+
+    /**
+     * 手工匹配：人工确认差异后置为 MANUAL_MATCHED，并记录原因与操作人。
+     * <p>一旦标记为人工匹配，后续自动匹配将跳过该合同，不再覆盖人工结论。</p>
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public LfMatchResult manualMatch(String contractNo, String remark, Long operatorId, String operatorName) {
+        if (StringUtils.isBlank(contractNo)) {
+            throw new ServiceException("合同号不能为空");
+        }
+        if (StringUtils.isBlank(remark)) {
+            throw new ServiceException("请填写手工匹配原因");
+        }
+        LfMatchResult result = matchResultMapper.selectOne(new LambdaQueryWrapper<LfMatchResult>()
+            .eq(LfMatchResult::getContractNo, contractNo).last("LIMIT 1"));
+        if (result == null) {
+            throw new ServiceException("匹配结果不存在，无法手工匹配");
+        }
+        LocalDateTime now = LocalDateTime.now();
+        if (StringUtils.isBlank(result.getAutoMatchStatus())) {
+            result.setAutoMatchStatus(result.getMatchStatus());
+        }
+        result.setMatchMode("MANUAL");
+        result.setMatchStatus("MANUAL_MATCHED");
+        result.setRemark(remark.trim());
+        result.setOperatorId(operatorId);
+        result.setOperatorName(operatorName);
+        result.setOperateTime(now);
+        result.setLastMatchTime(now);
+        result.setUpdateTime(now);
+        matchResultMapper.updateById(result);
+        rowMapper.updateMatchByContract(contractNo, "MANUAL_MATCHED", result.getDiffAmount());
+        return result;
     }
 
     /** 去化模式：按归属月汇总美化收入，按新签角色人分摊，生成实收 */
@@ -154,6 +195,10 @@ public class LfMatchService {
         result.setReceivedAmount(received);
         result.setDiffAmount(diff);
         result.setMatchStatus(status);
+        result.setAutoMatchStatus(status);
+        if (StringUtils.isBlank(result.getMatchMode())) {
+            result.setMatchMode("AUTO");
+        }
         result.setFlowRowCount(rowCount);
         result.setLastMatchTime(LocalDateTime.now());
         result.setUpdateTime(LocalDateTime.now());

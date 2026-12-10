@@ -618,13 +618,13 @@ public class ImportToReceivedServiceImpl implements ImportToReceivedPort {
         Map<String, String> reasons = new LinkedHashMap<>(
             commissionConsumptionQueryPort.findConsumedBizKeys(period, contractNos, orders));
 
-        // 实收审批单：已提交/已通过的单不再接受新明细（autoCreate 只会合并草稿/提交单），
-        // 故整单对应的订单视为已消费
+        // 实收审批单：仅「已通过（APPROVED）」视为已消费，审批中（SUBMITTED）不算。
+        // 后导文件是订单当月的完整到账快照，审批中的单据同样需要被覆盖：
+        // 旧明细置 SUPERSEDED 后由 autoCreate 按最新 ACTIVE 明细重算单据金额（2026-12-09）
         LambdaQueryWrapper<com.panjia.performance.domain.ReceivedApply> applyQuery =
             new LambdaQueryWrapper<com.panjia.performance.domain.ReceivedApply>()
                 .eq(com.panjia.performance.domain.ReceivedApply::getPeriod, period)
                 .in(com.panjia.performance.domain.ReceivedApply::getStatus,
-                    com.panjia.performance.domain.ReceivedApplyStatus.SUBMITTED,
                     com.panjia.performance.domain.ReceivedApplyStatus.APPROVED);
         if (!contractNos.isEmpty() && !orders.isEmpty()) {
             applyQuery.and(w -> w.in(com.panjia.performance.domain.ReceivedApply::getContractNo, contractNos)
@@ -685,14 +685,17 @@ public class ImportToReceivedServiceImpl implements ImportToReceivedPort {
         }
         if (!boundApplyIds.isEmpty()) {
             Map<Long, com.panjia.performance.domain.ReceivedApplyStatus> statusByApplyId = new HashMap<>();
+            Map<Long, String> periodByApplyId = new HashMap<>();
             Set<Long> zeroAmountApplyIds = new LinkedHashSet<>();
             for (com.panjia.performance.domain.ReceivedApply a : applyMapper.selectList(
                     new LambdaQueryWrapper<com.panjia.performance.domain.ReceivedApply>()
                         .in(com.panjia.performance.domain.ReceivedApply::getId, boundApplyIds)
                         .select(com.panjia.performance.domain.ReceivedApply::getId,
                             com.panjia.performance.domain.ReceivedApply::getStatus,
+                            com.panjia.performance.domain.ReceivedApply::getPeriod,
                             com.panjia.performance.domain.ReceivedApply::getReceivedAmount))) {
                 statusByApplyId.put(a.getId(), a.getStatus());
+                periodByApplyId.put(a.getId(), a.getPeriod());
                 // 0 元联动单不承载真实到账：绑定其上的虚拟明细不构成「跨月已出单」
                 BigDecimal amt = a.getReceivedAmount();
                 if (amt == null || amt.signum() == 0) {
@@ -703,6 +706,8 @@ public class ImportToReceivedServiceImpl implements ImportToReceivedPort {
                 boolean boundToLiveApply = entry.getValue().stream()
                     .filter(d -> d.getReceivedApplyId() != null
                         && !zeroAmountApplyIds.contains(d.getReceivedApplyId()))
+                    // 同期间单据（含审批中）由「替换明细 + 单据重算」处理，不算跨月已出单
+                    .filter(d -> !period.equals(periodByApplyId.get(d.getReceivedApplyId())))
                     .map(ReceivedDetail::getReceivedApplyId)
                     .map(statusByApplyId::get)
                     .anyMatch(s -> s == com.panjia.performance.domain.ReceivedApplyStatus.SUBMITTED

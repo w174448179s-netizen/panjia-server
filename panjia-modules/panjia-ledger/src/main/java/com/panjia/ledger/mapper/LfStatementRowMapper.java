@@ -84,7 +84,7 @@ public interface LfStatementRowMapper extends BaseMapperPlus<LfStatementRow, LfS
             SELECT DISTINCT ON (s.source_key) s.source_key, x.performance_amount
             FROM active_source s
             JOIN pj_received_detail x ON x.source_key = s.source_key
-            ORDER BY s.source_key, x.id
+            ORDER BY s.source_key, x.create_time, x.id
         )
         SELECT COALESCE(SUM(o.performance_amount), 0)
         FROM original o
@@ -106,7 +106,7 @@ public interface LfStatementRowMapper extends BaseMapperPlus<LfStatementRow, LfS
             SELECT DISTINCT ON (s.source_key) s.source_key, x.performance_amount
             FROM active_source s
             JOIN pj_received_detail x ON x.source_key = s.source_key
-            ORDER BY s.source_key, x.id
+            ORDER BY s.source_key, x.create_time, x.id
         )
         SELECT d.id AS "id", d.period AS "period", d.employee_id AS "employeeId",
                d.role_name AS "roleName", d.role_type AS "roleType",

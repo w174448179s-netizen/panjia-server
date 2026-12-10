@@ -237,6 +237,11 @@ public class LfStatementQueryService {
         vo.setReceivedAmount(result == null ? BigDecimal.ZERO : result.getReceivedAmount());
         vo.setDiffAmount(result == null ? BigDecimal.ZERO : result.getDiffAmount());
         vo.setMatchStatus(result == null ? null : result.getMatchStatus());
+        vo.setMatchMode(result == null ? "AUTO" : result.getMatchMode());
+        vo.setAutoMatchStatus(result == null ? null : result.getAutoMatchStatus());
+        vo.setRemark(result == null ? null : result.getRemark());
+        vo.setOperatorName(result == null ? null : result.getOperatorName());
+        vo.setOperateTime(result == null ? null : result.getOperateTime());
         for (Map<String, Object> line : rowMapper.selectFlowLines(contractNo)) {
             LfDiffDetailVO.FlowLine flow = new LfDiffDetailVO.FlowLine();
             flow.setId(asLong(line.get("id")));

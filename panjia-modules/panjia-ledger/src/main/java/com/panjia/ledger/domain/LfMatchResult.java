@@ -29,6 +29,15 @@ public class LfMatchResult implements Serializable {
     private BigDecimal diffAmount;
     private Integer flowRowCount;
     private String matchStatus;
+    /** 最近一次自动匹配状态（人工匹配后保留原自动结果） */
+    private String autoMatchStatus;
+    /** AUTO=自动，MANUAL=手工匹配（不再参与自动匹配） */
+    private String matchMode;
+    /** 手工匹配原因 */
+    private String remark;
+    private Long operatorId;
+    private String operatorName;
+    private LocalDateTime operateTime;
     private LocalDateTime lastMatchTime;
     private LocalDateTime createTime;
     private LocalDateTime updateTime;

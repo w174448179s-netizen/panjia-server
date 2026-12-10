@@ -307,7 +307,7 @@ public class PerformanceQueryServiceImpl implements IPerformanceQueryService {
         // 拆表后 PERF_REAL 物理落在实收域 rd/rc：结佣业绩口径走实收明细表，
         // 其余填充（员工/部门、结佣状态、折算）按 rd.id 与 rc.biz_type 同样适用
         List<PerformanceManageVo> rows = "PERF_REAL".equals(factType)
-            ? factMapper.selectReceivedManageListByContractNos(period, contractNos, query.getOnlyEffective())
+            ? factMapper.selectReceivedManageListByContractNos(period, contractNos, query.getOrderNos(), query.getOnlyEffective())
             : factMapper.selectManageListByContractNos(period, factType, contractNos, query.getOrderNos());
         fillManageDetailEmployeeAndDept(rows);
         fillManageDetailOriginalAmount(rows, period, factType, contractNos);
@@ -518,8 +518,10 @@ public class PerformanceQueryServiceImpl implements IPerformanceQueryService {
         Long filterEmployeeId = resolveSearchEmployeeId(selfEmployeeId, employeeId, effectiveDeptIds);
 
         // 时间维度：SIGN=按新签月（金额看合同全周期），COMMISSION=按结佣月（金额只看该结佣月）
+        // 未选择期间时 SIGN 退化为全期间合同汇总：否则行会固定在新签月，其他月份入账的实收恒为 0
         boolean commissionMode = "COMMISSION".equalsIgnoreCase(StringUtils.trimToNull(query.getDateType()));
-        boolean signMonthMode = "SIGN".equalsIgnoreCase(StringUtils.trimToNull(query.getDateType()));
+        boolean signMonthMode = "SIGN".equalsIgnoreCase(StringUtils.trimToNull(query.getDateType()))
+            && StringUtils.isNotBlank(period);
         String normalizedBizType = StringUtils.trimToNull(bizType);
         long total;
         List<PerformanceFactSearchVo> rows;
@@ -533,12 +535,13 @@ public class PerformanceQueryServiceImpl implements IPerformanceQueryService {
                     offset, pageSize);
         } else {
             total = factMapper.countFactSearchByContract(period, effectiveDeptIds,
-                normalizedBizType, keyword, filterEmployeeId, query.getSettled(), query.getRefundFilter());
+                normalizedBizType, keyword, filterEmployeeId, query.getSettled(), query.getRefundFilter(),
+                signMonthMode);
             rows = total == 0
                 ? List.of()
                 : factMapper.selectFactSearchByContract(period, effectiveDeptIds,
                     normalizedBizType, keyword, filterEmployeeId, query.getSettled(), query.getRefundFilter(),
-                    offset, pageSize);
+                    signMonthMode, offset, pageSize);
         }
         fillSearchConversion(rows);
 
@@ -551,11 +554,11 @@ public class PerformanceQueryServiceImpl implements IPerformanceQueryService {
         }
         PageResult<PerformanceFactSearchVo> result = new PageResult<>(rows, total);
         // 汇总口径随时间维度变化：
-        // - SIGN（按新签月）：金额按合同全周期汇总，严格等于列表卡片金额之和；
+        // - SIGN（按新签月）：与列表同源，按「业务键 + 新签月」汇总，严格等于列表卡片金额之和；
         // - COMMISSION（按结佣月）：只汇总所选结佣月，不跨月合并；
         // - 未传 dateType（PC 旧口径）：保持各指标按自身归属月统计。
         result.setSummary(signMonthMode
-            ? buildSearchSummaryFullPeriod(period, effectiveDeptIds, bizType, keyword, filterEmployeeId,
+            ? buildSearchSummaryBySignMonth(period, effectiveDeptIds, bizType, keyword, filterEmployeeId,
                 query.getSettled(), query.getRefundFilter(), seeReal, total)
             : buildSearchSummary(period, effectiveDeptIds, bizType, keyword, filterEmployeeId,
                 query.getSettled(), query.getRefundFilter(), seeReal, total));
@@ -563,14 +566,14 @@ public class PerformanceQueryServiceImpl implements IPerformanceQueryService {
     }
 
     /**
-     * 按新签月查询的汇总条：金额按合同全周期聚合，与列表卡片金额严格一致。
+     * 按新签月查询的汇总条：按「业务键 + 新签月」聚合，与列表卡片严格同源。
      * 期间/部门/员工/类型/关键字只决定哪些合同入选；合同数取列表 total。
      * 无实收查看权限时不返回实收汇总（与行数据置空一致）。
      */
-    private Map<String, Object> buildSearchSummaryFullPeriod(String period, List<Long> deptIds, String bizType,
-                                                             String keyword, Long employeeId, Boolean settled,
-                                                             String refundFilter, boolean seeReal, long contractCount) {
-        List<Map<String, Object>> groups = factMapper.selectFactSearchSummaryFullPeriod(period, deptIds,
+    private Map<String, Object> buildSearchSummaryBySignMonth(String period, List<Long> deptIds, String bizType,
+                                                              String keyword, Long employeeId, Boolean settled,
+                                                              String refundFilter, boolean seeReal, long contractCount) {
+        List<Map<String, Object>> groups = factMapper.selectFactSearchSummaryBySignMonth(period, deptIds,
             StringUtils.trimToNull(bizType), keyword, employeeId, settled, refundFilter);
         Map<String, BigDecimal> factorMap = conversionFactorPort.factorsOf(groups.stream()
             .map(g -> (String) g.get("bizType"))
@@ -732,15 +735,16 @@ public class PerformanceQueryServiceImpl implements IPerformanceQueryService {
      * 完整业绩查询·按业务键查询合同下明细。
      * <p>
      * 业务键口径见 {@link IPerformanceQueryService#searchDetails}：一手房、房产金融、
-     * 家装荐客为订单号，其余为合同号（空回退订单号）。查询覆盖该业务键全部期间，
-     * 与列表行的合同全周期聚合口径一致。
+     * 家装荐客为订单号，其余为合同号（空回退订单号）。period 为空时覆盖该业务键全部期间；
+     * 按新签月查询时传入该行归属月，明细与列表卡片同月同口径。
      */
     @Override
-    public List<PerformanceSearchDetailVo> searchDetails(String bizNo) {
+    public List<PerformanceSearchDetailVo> searchDetails(String bizNo, String period) {
         if (StringUtils.isBlank(bizNo)) {
             return List.of();
         }
-        List<PerformanceSearchDetailVo> rows = factMapper.selectSearchDetailRows(bizNo.trim());
+        List<PerformanceSearchDetailVo> rows = factMapper.selectSearchDetailRows(bizNo.trim(),
+            StringUtils.trimToNull(period));
         // 钻取防越权：经纪人仅能打开本人参与的合同；店长/总监仅能打开本部门（含下级）的合同。
         // 命中后仍返回该合同下全部分成行（与合同业绩页「展开可见同合同他人分成」口径一致）。
         assertSearchDetailInScope(rows);

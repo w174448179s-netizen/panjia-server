@@ -18,6 +18,12 @@ public class LfDiffDetailVO {
     private BigDecimal receivedAmount;
     private BigDecimal diffAmount;
     private String matchStatus;
+    /** AUTO=自动，MANUAL=手工匹配 */
+    private String matchMode;
+    private String autoMatchStatus;
+    private String remark;
+    private String operatorName;
+    private LocalDateTime operateTime;
 
     private List<FlowLine> flowLines = new ArrayList<>();
     private List<ReceivedLine> receivedLines = new ArrayList<>();

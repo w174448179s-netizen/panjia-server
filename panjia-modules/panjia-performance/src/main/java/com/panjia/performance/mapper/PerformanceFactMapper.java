@@ -411,10 +411,13 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
               <foreach collection="orderNos" item="on" open="(" separator="," close=")">#{on}</foreach>
             </when>
             <otherwise>
-              AND (f.order_no IN
+              -- 统一业务键匹配：金融类按订单号、其余按合同号（空则回退订单号）。
+              -- 不能用「合同号 OR 订单号」双列匹配：金融单会携带与二手单相同的合同号，
+              -- 按合同号展开时会把金融单事实一并粘连进来。
+              AND CASE WHEN f.biz_type IN ('一手房','房产金融','家装荐客','金融')
+                       THEN COALESCE(NULLIF(f.order_no,''), NULLIF(f.contract_no,''))
+                       ELSE COALESCE(NULLIF(f.contract_no,''), NULLIF(f.order_no,'')) END IN
               <foreach collection="contractNos" item="cn" open="(" separator="," close=")">#{cn}</foreach>
-                  OR f.contract_no IN
-              <foreach collection="contractNos" item="cn" open="(" separator="," close=")">#{cn}</foreach>)
             </otherwise>
           </choose>
         ORDER BY f.contract_no, f.employee_id, businessDate, f.role_type
@@ -498,16 +501,26 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
         WHERE rd.detail_status = 'ACTIVE'
           <if test="period != null and period != ''">AND rd.period = #{period}</if>
           <if test="onlyEffective">AND (rd.received_apply_id IS NULL OR ra.status = 'APPROVED')</if>
-          AND (rc.order_no IN
-          <foreach collection="contractNos" item="cn" open="(" separator="," close=")">#{cn}</foreach>
-              OR rc.contract_no IN
-          <foreach collection="contractNos" item="cn" open="(" separator="," close=")">#{cn}</foreach>)
+          <choose>
+            <when test="orderNos != null and orderNos.size() > 0">
+              AND rc.order_no IN
+              <foreach collection="orderNos" item="on" open="(" separator="," close=")">#{on}</foreach>
+            </when>
+            <otherwise>
+              -- 统一业务键匹配，避免同合同号下的金融单实收被并进二手单明细
+              AND CASE WHEN rc.biz_type IN ('一手房','房产金融','家装荐客','金融')
+                       THEN COALESCE(NULLIF(rc.order_no,''), NULLIF(rc.contract_no,''))
+                       ELSE COALESCE(NULLIF(rc.contract_no,''), NULLIF(rc.order_no,'')) END IN
+              <foreach collection="contractNos" item="cn" open="(" separator="," close=")">#{cn}</foreach>
+            </otherwise>
+          </choose>
         ORDER BY rc.contract_no, e.employee_id, rc.business_date, rd.role_type, rd.id
         </script>
         """)
     List<PerformanceManageVo> selectReceivedManageListByContractNos(
             @Param("period") String period,
             @Param("contractNos") List<String> contractNos,
+            @Param("orderNos") List<String> orderNos,
             @Param("onlyEffective") Boolean onlyEffective);
 
     /**
@@ -1679,16 +1692,24 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
                                 WHERE fc.fact_status = 'ACTIVE'
                                   AND fc.fact_type = 'PERF_EXPECT'
                                   AND fc.period = f.period
-                                  AND (fc.order_no = f.order_no OR fc.contract_no = f.contract_no
-                                       OR fc.order_no = f.contract_no OR fc.contract_no = f.order_no)
+                                  AND CASE WHEN fc.biz_type IN ('一手房','房产金融','家装荐客','金融')
+                                           THEN COALESCE(NULLIF(fc.order_no,''), NULLIF(fc.contract_no,''))
+                                           ELSE COALESCE(NULLIF(fc.contract_no,''), NULLIF(fc.order_no,'')) END
+                                    = CASE WHEN f.biz_type IN ('一手房','房产金融','家装荐客','金融')
+                                           THEN COALESCE(NULLIF(f.order_no,''), NULLIF(f.contract_no,''))
+                                           ELSE COALESCE(NULLIF(f.contract_no,''), NULLIF(f.order_no,'')) END
                                   AND fc.employee_external_code IS NOT DISTINCT FROM f.employee_external_code
                                   AND fc.role_type IS NOT DISTINCT FROM f.role_type) AS exp_cnt
                        FROM pj_received_detail rdx
                        JOIN pj_received_contract rc ON rc.id = rdx.contract_id
                        WHERE rdx.detail_status = 'ACTIVE'
                          AND rdx.period = f.period
-                         AND (rc.order_no = f.order_no OR rc.contract_no = f.contract_no
-                              OR rc.order_no = f.contract_no OR rc.contract_no = f.order_no)
+                         AND CASE WHEN rc.biz_type IN ('一手房','房产金融','家装荐客','金融')
+                                  THEN COALESCE(NULLIF(rc.order_no,''), NULLIF(rc.contract_no,''))
+                                  ELSE COALESCE(NULLIF(rc.contract_no,''), NULLIF(rc.order_no,'')) END
+                           = CASE WHEN f.biz_type IN ('一手房','房产金融','家装荐客','金融')
+                                  THEN COALESCE(NULLIF(f.order_no,''), NULLIF(f.contract_no,''))
+                                  ELSE COALESCE(NULLIF(f.contract_no,''), NULLIF(f.order_no,'')) END
                          AND rdx.employee_external_code IS NOT DISTINCT FROM f.employee_external_code
                          AND rdx.role_type IS NOT DISTINCT FROM f.role_type
                    ) grp)
@@ -1818,31 +1839,71 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
             </if>
         ),
         contract_period AS (
-            SELECT biz_key, MAX(period) AS max_period
-            FROM kf
-            GROUP BY 1
+            <choose>
+                <when test="groupByPeriod">
+                    -- 按新签月：每个「业务键 + 新签月」一行，月份之间不合并
+                    SELECT DISTINCT biz_key, period AS max_period
+                    FROM kf
+                    WHERE src = 'E'
+                </when>
+                <otherwise>
+                    -- 全周期口径：行期间优先取最近新签月，纯实收合同回退实收月
+                    SELECT DISTINCT ON (biz_key) biz_key, period AS max_period
+                    FROM kf
+                    ORDER BY biz_key, (src = 'E') DESC, period DESC
+                </otherwise>
+            </choose>
         ),
         reversed_expect AS (
-            SELECT DISTINCT ON (pf.source_key)
-                   pf.source_key, pf.performance_amount
-            FROM pj_perf_fact pf
-            WHERE pf.fact_type = 'PERF_EXPECT'
-              AND pf.fact_status = 'REVERSED'
-            <if test="period != null and period != ''">
-              AND pf.period = #{period}
-            </if>
-            ORDER BY pf.source_key, pf.id ASC
+            <choose>
+                <when test="groupByPeriod">
+                    SELECT DISTINCT ON (pf.source_key, pf.period)
+                           pf.source_key, pf.period, pf.performance_amount
+                    FROM pj_perf_fact pf
+                    WHERE pf.fact_type = 'PERF_EXPECT'
+                      AND pf.fact_status = 'REVERSED'
+                    <if test="period != null and period != ''">
+                      AND pf.period = #{period}
+                    </if>
+                    ORDER BY pf.source_key, pf.period, pf.id ASC
+                </when>
+                <otherwise>
+                    SELECT DISTINCT ON (pf.source_key)
+                           pf.source_key, pf.performance_amount
+                    FROM pj_perf_fact pf
+                    WHERE pf.fact_type = 'PERF_EXPECT'
+                      AND pf.fact_status = 'REVERSED'
+                    <if test="period != null and period != ''">
+                      AND pf.period = #{period}
+                    </if>
+                    ORDER BY pf.source_key, pf.id ASC
+                </otherwise>
+            </choose>
         ),
         reversed_real AS (
             -- 实收侧每个 source_key 最早一条 REVERSED rd 金额（实收调整 supersede 链原值）
-            SELECT DISTINCT ON (rdr.source_key)
-                   rdr.source_key, rdr.performance_amount
-            FROM pj_received_detail rdr
-            WHERE rdr.detail_status = 'REVERSED'
-            <if test="period != null and period != ''">
-              AND rdr.period = #{period}
-            </if>
-            ORDER BY rdr.source_key, rdr.id ASC
+            <choose>
+                <when test="groupByPeriod">
+                    SELECT DISTINCT ON (rdr.source_key, rdr.period)
+                           rdr.source_key, rdr.period, rdr.performance_amount
+                    FROM pj_received_detail rdr
+                    WHERE rdr.detail_status = 'REVERSED'
+                    <if test="period != null and period != ''">
+                      AND rdr.period = #{period}
+                    </if>
+                    ORDER BY rdr.source_key, rdr.period, rdr.id ASC
+                </when>
+                <otherwise>
+                    SELECT DISTINCT ON (rdr.source_key)
+                           rdr.source_key, rdr.performance_amount
+                    FROM pj_received_detail rdr
+                    WHERE rdr.detail_status = 'REVERSED'
+                    <if test="period != null and period != ''">
+                      AND rdr.period = #{period}
+                    </if>
+                    ORDER BY rdr.source_key, rdr.id ASC
+                </otherwise>
+            </choose>
         ),
         fact_agg AS (
             SELECT cp.biz_key AS "bizKey",
@@ -1867,10 +1928,14 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
                    COUNT(DISTINCT COALESCE(ar.employee_id::text, ar.emp_code)) AS "employeeCount",
                    COUNT(*) AS "detailCount"
             FROM contract_period cp
-            -- 金额始终按合同全周期聚合；期间只决定哪些合同进入结果
+            -- groupByPeriod=true（按新签月）：只聚合该月事实，月份之间不合并；
+            -- false（PC 旧口径）：金额按合同全周期聚合，期间只决定哪些合同进入结果
             JOIN all_rows ar ON ar.biz_key = cp.biz_key
+            <if test="groupByPeriod">AND ar.period = cp.max_period</if>
             LEFT JOIN reversed_expect re ON re.source_key = ar.source_key
+            <if test="groupByPeriod">AND re.period = ar.period</if>
             LEFT JOIN reversed_real rr ON rr.source_key = ar.source_key AND ar.src = 'R'
+            <if test="groupByPeriod">AND rr.period = ar.period</if>
             <if test="employeeId != null">
               WHERE ar.employee_id = #{employeeId}
             </if>
@@ -1982,6 +2047,7 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
             @Param("employeeId") Long employeeId,
             @Param("settled") Boolean settled,
             @Param("refundFilter") String refundFilter,
+            @Param("groupByPeriod") boolean groupByPeriod,
             @Param("offset") long offset,
             @Param("pageSize") int pageSize);
 
@@ -2002,7 +2068,8 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
                    f.biz_type AS biz_type,
                    f.contract_no AS contract_no,
                    f.order_no AS order_no,
-                   f.property_address AS property_address
+                   f.property_address AS property_address,
+                   'E' AS src
             FROM pj_perf_fact f
             WHERE f.fact_status = 'ACTIVE'
               AND f.fact_type = 'PERF_EXPECT'
@@ -2015,16 +2082,22 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
                    rc.biz_type,
                    rc.contract_no,
                    rc.order_no,
-                   rc.property_address
+                   rc.property_address,
+                   'R' AS src
             FROM pj_received_detail rd
             JOIN pj_received_contract rc ON rc.id = rd.contract_id
             LEFT JOIN pj_people_employee e ON e.employee_code = rd.employee_external_code
             WHERE rd.detail_status = 'ACTIVE'
               AND COALESCE(rc.order_no, rc.contract_no) IS NOT NULL
         )
-        SELECT COUNT(DISTINCT biz_key)
+        SELECT
+        <choose>
+          <when test="groupByPeriod">COUNT(DISTINCT (biz_key, period))</when>
+          <otherwise>COUNT(DISTINCT biz_key)</otherwise>
+        </choose>
         FROM all_rows
         WHERE 1 = 1
+          <if test="groupByPeriod">AND src = 'E'</if>
           <if test="period != null and period != ''">
             AND period = #{period}
           </if>
@@ -2087,7 +2160,8 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
             @Param("keyword") String keyword,
             @Param("employeeId") Long employeeId,
             @Param("settled") Boolean settled,
-            @Param("refundFilter") String refundFilter);
+            @Param("refundFilter") String refundFilter,
+            @Param("groupByPeriod") boolean groupByPeriod);
 
     /**
      * 完整业绩查询的全量汇总（汇总条）：三个指标「各按自身归属月」独立统计，不再与列表同口径
@@ -2299,10 +2373,11 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
             @Param("refundFilter") String refundFilter);
 
     /**
-     * 完整业绩查询（按新签月）·合同全周期汇总，与 {@link #selectFactSearchByContract} 金额严格同源：
+     * 完整业绩查询（按新签月）·按月汇总，与 {@link #selectFactSearchByContract}
+     * （groupByPeriod=true）金额严格同源：
      * <p>
-     * 期间/部门/员工/类型/关键字只决定哪些合同入选（kf），金额始终按合同全周期聚合，
-     * 因此「汇总金额」等于「列表各合同行金额之和」，便于手机端理解。
+     * 期间/部门/员工/类型/关键字只决定哪些合同入选（kf），金额按「业务键 + 新签月」聚合，
+     * 月份之间不合并，因此「汇总金额」等于「列表各卡片金额之和」。
      * 结佣状态与退单按合同级过滤，与列表的 settled / refundFilter 口径一致。
      *
      * @return 按业务类型分组：{@code totalExpectAmount} / {@code totalRealAmount} / {@code contractCount}
@@ -2366,24 +2441,26 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
             </if>
         ),
         contract_period AS (
-            SELECT biz_key, MAX(period) AS max_period
+            -- 按新签月：每个「业务键 + 新签月」一行，月份之间不合并
+            SELECT DISTINCT biz_key, period AS max_period
             FROM kf
-            GROUP BY 1
+            WHERE src = 'E'
         ),
         fact_agg AS (
             SELECT cp.biz_key AS biz_key,
+                   cp.max_period AS period,
                    MAX(ar.contract_no) AS contract_no,
                    MAX(ar.order_no) AS order_no,
                    MAX(ar.biz_type) AS biz_type,
                    COALESCE(SUM(CASE WHEN ar.src = 'E' THEN ar.amount ELSE 0 END), 0) AS expect_amount,
                    COALESCE(SUM(CASE WHEN ar.src = 'R' THEN ar.amount ELSE 0 END), 0) AS real_amount
             FROM contract_period cp
-            -- 金额始终按合同全周期聚合，与列表行 expectAmount / realAmount 完全同源
-            JOIN all_rows ar ON ar.biz_key = cp.biz_key
+            -- 与列表行完全同源：只聚合该新签月的事实
+            JOIN all_rows ar ON ar.biz_key = cp.biz_key AND ar.period = cp.max_period
             <if test="employeeId != null">
               WHERE ar.employee_id = #{employeeId}
             </if>
-            GROUP BY cp.biz_key
+            GROUP BY cp.biz_key, cp.max_period
         )
         SELECT fa.biz_type AS "bizType",
                COALESCE(SUM(fa.expect_amount), 0) AS "totalExpectAmount",
@@ -2426,7 +2503,7 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
         GROUP BY fa.biz_type
         </script>
         """)
-    List<Map<String, Object>> selectFactSearchSummaryFullPeriod(
+    List<Map<String, Object>> selectFactSearchSummaryBySignMonth(
             @Param("period") String period,
             @Param("deptIds") Collection<Long> deptIds,
             @Param("bizType") String bizType,
@@ -2647,14 +2724,16 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
      * <p>
      * 以 PERF_EXPECT（新签/应收）ACTIVE 事实为基准行；拆表后实收落在 rd，
      * 按「同期间 + 合同双键 + 同工号 + 同角色」配对实收金额（rd 每组一行），
-     * 一行同时展示应收/实收双口径；含该业务键全部期间
-     * （与 {@link #selectFactSearchByContract} 的合同全周期聚合口径一致）。
+     * 一行同时展示应收/实收双口径；period 为空时含该业务键全部期间，
+     * 传 period 时只返回该归属月明细（手机端按新签月查询时与列表卡片同月同口径）。
      * 业务键口径：一手房、房产金融、家装荐客传订单号，其余传合同号（空则订单号）。
      *
      * @param bizNo 业务键（列表行展示的合同号/订单号）
-     * @return 该业务键下全部明细行（按期间倒序、姓名、角色排序）
+     * @param period 归属期间（可选，YYYY-MM）
+     * @return 该业务键下明细行（按期间倒序、姓名、角色排序）
      */
     @Select("""
+        <script>
         SELECT f.id AS "factId",
                f.period AS "period",
                f.dept_id AS "deptId",
@@ -2699,8 +2778,9 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
                   FROM pj_received_detail rdx
                   JOIN pj_received_contract rc ON rc.id = rdx.contract_id
                   WHERE rdx.detail_status = 'ACTIVE'
-                    AND (rc.order_no = f.order_no OR rc.contract_no = f.contract_no
-                         OR rc.order_no = f.contract_no OR rc.contract_no = f.order_no)
+                    AND CASE WHEN rc.biz_type IN ('一手房','房产金融','家装荐客','金融')
+                             THEN COALESCE(NULLIF(rc.order_no,''), NULLIF(rc.contract_no,''))
+                             ELSE COALESCE(NULLIF(rc.contract_no,''), NULLIF(rc.order_no,'')) END = #{bizNo}
                     AND rdx.employee_external_code IS NOT DISTINCT FROM f.employee_external_code
                     -- 角色配对：正常同角色；角色对不上时，若该工号在本合同新签侧只有唯一角色，
                     -- 按人兜底归到该唯一角色行（覆盖新签/实收角色命名不一致，如「合作人」vs「房源实勘人」）
@@ -2727,7 +2807,7 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
                                   WHERE f5.fact_type = 'PERF_EXPECT' AND f5.fact_status = 'ACTIVE'
                                     AND f5.contract_no = f.contract_no AND f5.order_no = f.order_no
                                     AND f5.employee_external_code IS NOT DISTINCT FROM f.employee_external_code) = 1)
-                         AND f2.period <= rdx.period),
+                         AND f2.period &lt;= rdx.period),
                       (SELECT MIN(f2.period) FROM pj_perf_fact f2
                        WHERE f2.fact_type = 'PERF_EXPECT' AND f2.fact_status = 'ACTIVE'
                          AND f2.contract_no = f.contract_no AND f2.order_no = f.order_no
@@ -2752,8 +2832,9 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
                   FROM pj_received_detail rdx
                   JOIN pj_received_contract rc ON rc.id = rdx.contract_id
                   WHERE rdx.detail_status = 'ACTIVE'
-                    AND (rc.order_no = f.order_no OR rc.contract_no = f.contract_no
-                         OR rc.order_no = f.contract_no OR rc.contract_no = f.order_no)
+                    AND CASE WHEN rc.biz_type IN ('一手房','房产金融','家装荐客','金融')
+                             THEN COALESCE(NULLIF(rc.order_no,''), NULLIF(rc.contract_no,''))
+                             ELSE COALESCE(NULLIF(rc.contract_no,''), NULLIF(rc.order_no,'')) END = #{bizNo}
                     AND rdx.employee_external_code IS NOT DISTINCT FROM f.employee_external_code
                     -- 角色配对与原值列同口径（含唯一角色按人兜底）
                     AND (rdx.role_type IS NOT DISTINCT FROM f.role_type
@@ -2780,7 +2861,7 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
                                   WHERE f5.fact_type = 'PERF_EXPECT' AND f5.fact_status = 'ACTIVE'
                                     AND f5.contract_no = f.contract_no AND f5.order_no = f.order_no
                                     AND f5.employee_external_code IS NOT DISTINCT FROM f.employee_external_code) = 1)
-                         AND f2.period <= rdx.period),
+                         AND f2.period &lt;= rdx.period),
                       (SELECT MIN(f2.period) FROM pj_perf_fact f2
                        WHERE f2.fact_type = 'PERF_EXPECT' AND f2.fact_status = 'ACTIVE'
                          AND f2.contract_no = f.contract_no AND f2.order_no = f.order_no
@@ -2808,7 +2889,7 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
             FROM pj_commission_item ci
             JOIN pj_commission_application ca0 ON ca0.id = ci.application_id
             WHERE ci.performance_fact_id = f.id
-              AND ci.status <> 'REVERSED'
+              AND ci.status &lt;&gt; 'REVERSED'
               -- 仅审批通过（含锁定/关闭）的结佣单才算「已结算」，审批中的 PENDING 明细不算
               AND ca0.status IN ('APPROVED', 'LOCKED', 'CLOSED')
             ORDER BY ci.id
@@ -2817,7 +2898,12 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
         LEFT JOIN pj_commission_application ca ON ca.id = ci.application_id
         WHERE f.fact_status = 'ACTIVE'
           AND f.fact_type = 'PERF_EXPECT'
-          AND (f.contract_no = #{bizNo} OR f.order_no = #{bizNo})
+          -- 统一业务键匹配：金融类按订单号、其余按合同号（空则回退订单号）。
+          -- 金融单会携带与二手单相同的合同号，不能用「合同号 OR 订单号」双列匹配，否则明细会粘连。
+          AND CASE WHEN f.biz_type IN ('一手房','房产金融','家装荐客','金融')
+                   THEN COALESCE(NULLIF(f.order_no,''), NULLIF(f.contract_no,''))
+                   ELSE COALESCE(NULLIF(f.contract_no,''), NULLIF(f.order_no,'')) END = #{bizNo}
+          <if test="period != null and period != ''">AND f.period = #{period}</if>
         UNION ALL
         -- 未匹配新签角色的实收行：该工号在本合同有多个新签角色、且实收角色名对不上任何新签角色时，
         -- 单独成行展示（新签业绩记 0），保证详情实收合计与列表口径一致，不再静默丢失
@@ -2868,30 +2954,32 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
         LEFT JOIN sys_dept p ON p.dept_id = d.parent_id
         LEFT JOIN sys_dept gp ON gp.dept_id = p.parent_id
         WHERE rd.detail_status = 'ACTIVE'
-          -- 该实收明细的合同属于本次业务键
-          AND EXISTS (
-              SELECT 1 FROM pj_perf_fact fx
-              WHERE fx.fact_type = 'PERF_EXPECT' AND fx.fact_status = 'ACTIVE'
-                AND (fx.contract_no = #{bizNo} OR fx.order_no = #{bizNo})
-                AND (fx.contract_no = rc.contract_no OR fx.order_no = rc.order_no
-                     OR fx.contract_no = rc.order_no OR fx.order_no = rc.contract_no))
-          -- 该工号在本合同新签侧有 ≥2 个角色（无法按唯一角色兜底）
+          <if test="period != null and period != ''">AND rd.period = #{period}</if>
+          -- 该实收明细的合同属于本次业务键（统一业务键匹配，避免金融/二手同合同号粘连）
+          AND CASE WHEN rc.biz_type IN ('一手房','房产金融','家装荐客','金融')
+                   THEN COALESCE(NULLIF(rc.order_no,''), NULLIF(rc.contract_no,''))
+                   ELSE COALESCE(NULLIF(rc.contract_no,''), NULLIF(rc.order_no,'')) END = #{bizNo}
+          -- 该工号在本业务键新签侧有 ≥2 个角色（无法按唯一角色兜底）
           AND (SELECT count(DISTINCT f4.role_type) FROM pj_perf_fact f4
                WHERE f4.fact_type = 'PERF_EXPECT' AND f4.fact_status = 'ACTIVE'
                  AND f4.employee_external_code IS NOT DISTINCT FROM rd.employee_external_code
-                 AND (f4.contract_no = rc.contract_no OR f4.order_no = rc.order_no
-                      OR f4.contract_no = rc.order_no OR f4.order_no = rc.contract_no)) >= 2
+                 AND CASE WHEN f4.biz_type IN ('一手房','房产金融','家装荐客','金融')
+                          THEN COALESCE(NULLIF(f4.order_no,''), NULLIF(f4.contract_no,''))
+                          ELSE COALESCE(NULLIF(f4.contract_no,''), NULLIF(f4.order_no,'')) END = #{bizNo}) >= 2
           -- 且角色确实对不上任何新签角色
           AND NOT EXISTS (
               SELECT 1 FROM pj_perf_fact f3
               WHERE f3.fact_type = 'PERF_EXPECT' AND f3.fact_status = 'ACTIVE'
                 AND f3.employee_external_code IS NOT DISTINCT FROM rd.employee_external_code
                 AND f3.role_type IS NOT DISTINCT FROM rd.role_type
-                AND (f3.contract_no = rc.contract_no OR f3.order_no = rc.order_no
-                     OR f3.contract_no = rc.order_no OR f3.order_no = rc.contract_no))
+                AND CASE WHEN f3.biz_type IN ('一手房','房产金融','家装荐客','金融')
+                         THEN COALESCE(NULLIF(f3.order_no,''), NULLIF(f3.contract_no,''))
+                         ELSE COALESCE(NULLIF(f3.contract_no,''), NULLIF(f3.order_no,'')) END = #{bizNo})
         ORDER BY "period" DESC, "employeeName", "deptId", "roleType", "factId" NULLS LAST
+        </script>
         """)
-    List<PerformanceSearchDetailVo> selectSearchDetailRows(@Param("bizNo") String bizNo);
+    List<PerformanceSearchDetailVo> selectSearchDetailRows(@Param("bizNo") String bizNo,
+                                                           @Param("period") String period);
 
     /**
      * 按业绩事实 ID 批量查业务类型（factId → bizType）。

@@ -7,9 +7,11 @@ import com.panjia.ledger.domain.LfMatchResult;
 import com.panjia.ledger.dto.LfAllocBo;
 import com.panjia.ledger.dto.LfDiffDetailVO;
 import com.panjia.ledger.dto.LfImportResultVO;
+import com.panjia.ledger.dto.LfManualMatchBo;
 import com.panjia.ledger.dto.LfStatementExcelRow;
 import com.panjia.ledger.dto.LfStatementQuery;
 import com.panjia.ledger.dto.LfStatementVO;
+import com.panjia.ledger.service.LfMatchService;
 import com.panjia.ledger.service.LfStatementImportService;
 import com.panjia.ledger.service.LfStatementQueryService;
 import jakarta.servlet.http.HttpServletResponse;
@@ -39,6 +41,7 @@ public class LfStatementController {
 
     private final LfStatementImportService importService;
     private final LfStatementQueryService queryService;
+    private final LfMatchService matchService;
     /** 角色数据权限解析（完全按 sys_role.data_scope） */
     private final PanjiaDataScopeService dataScopeService;
 
@@ -108,6 +111,14 @@ public class LfStatementController {
     @GetMapping("/diff/detail")
     public R<LfDiffDetailVO> diffDetail(@RequestParam String contractNo) {
         return R.ok(queryService.diffDetail(contractNo));
+    }
+
+    /** 手工匹配：人工确认差异并填写原因，标记后不再参与自动匹配 */
+    @SaCheckPermission("ledger:lf:match")
+    @PutMapping("/diff/manual")
+    public R<LfMatchResult> manualMatch(@RequestBody LfManualMatchBo bo) {
+        return R.ok(matchService.manualMatch(bo.getContractNo(), bo.getRemark(),
+            LoginHelper.getUserId(), LoginHelper.getLoginUser().getNickname()));
     }
 
     @SaCheckPermission("ledger:lf:export")

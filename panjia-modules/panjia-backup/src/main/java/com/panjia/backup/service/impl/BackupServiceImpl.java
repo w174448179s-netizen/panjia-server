@@ -5,6 +5,7 @@ import com.panjia.backup.service.BackupService;
 import lombok.extern.slf4j.Slf4j;
 import org.dromara.common.core.exception.ServiceException;
 import org.dromara.common.redis.utils.RedisUtils;
+import org.dromara.system.service.ISysOssConfigService;
 import org.redisson.api.RedissonClient;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -84,6 +85,10 @@ public class BackupServiceImpl implements BackupService {
 
     @Autowired
     private DataSource dataSource;
+
+    /** OSS 配置服务：FLUSHDB 后需重新初始化默认存储配置，否则文件上传失败 */
+    @Autowired
+    private ISysOssConfigService ossConfigService;
 
     /** 执行模式：docker=宿主机 docker exec；local=本机 pg 客户端直连 */
     @Value("${panjia.backup.mode:docker}")
@@ -567,6 +572,15 @@ public class BackupServiceImpl implements BackupService {
             } catch (Exception e) {
                 log.warn("[备份恢复] Caffeine 本地缓存清理失败（不影响还原结果，30 秒后自然过期）：{}", e.getMessage());
             }
+        }
+
+        // 3. OSS 默认配置 key（global:sys_oss:default_config）与 sys_oss_config 缓存只在启动时写入，
+        //    不是懒加载缓存，FLUSHDB 后不会自愈；不重新初始化会导致文件上传报“文件存储服务类型无法找到!”
+        try {
+            ossConfigService.init();
+            log.info("[备份恢复] OSS 配置缓存重新初始化完成");
+        } catch (Exception e) {
+            log.warn("[备份恢复] OSS 配置缓存重新初始化失败：{}", e.getMessage(), e);
         }
     }
 }

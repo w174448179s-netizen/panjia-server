@@ -3811,6 +3811,11 @@ public class CommissionApplicationService {
      * 退款、8 月 +165 待审会合计成 +165，与本期 -701.26 的负新签比较必然判为「退款到账不足」，
      * 导致负向结佣单永远发不出去（2026-11-03 本地 TGCF2606071055 复现）。
      * 同样，未审批通过的实收行不计入（只有已 APPROVED 或导入即确认的行算到账）。
+     * <p>
+     * 业绩冲正扣减（MANUAL_OFFSET）例外：该操作生成的是「负数新签事实」，实收侧则通过
+     * supersede 把原正向行同额调低（不会产生负向实收行）。因此这类负数事实不能按退单口径
+     * 要求负向实收到账，而应从正向新签基数中直接扣除后再与正向实收比较，否则冲正扣减后
+     * 永远提示「退款到账不足」或「实收小于新签」而无法结佣。
      *
      * @param itemFacts     本次待结佣新签事实
      * @param receivedFacts 该订单/合同 ACTIVE 实收事实
@@ -3821,6 +3826,7 @@ public class CommissionApplicationService {
                                             String bizKey) {
         BigDecimal positiveExpect = BigDecimal.ZERO;
         BigDecimal negativeExpect = BigDecimal.ZERO;
+        BigDecimal manualOffsetDeduction = BigDecimal.ZERO;
         for (PerformanceFactSummaryDTO fact : itemFacts) {
             if (fact.getAmount() == null) {
                 continue;
@@ -3828,9 +3834,15 @@ public class CommissionApplicationService {
             if (fact.getAmount().signum() > 0) {
                 positiveExpect = positiveExpect.add(fact.getAmount());
             } else if (fact.getAmount().signum() < 0) {
-                negativeExpect = negativeExpect.add(fact.getAmount());
+                if (isManualOffsetDeduction(fact)) {
+                    manualOffsetDeduction = manualOffsetDeduction.add(fact.getAmount().abs());
+                } else {
+                    negativeExpect = negativeExpect.add(fact.getAmount());
+                }
             }
         }
+        // 冲正扣减已由实收联动同额下调正向实收，故等价于把正向新签基数同步调低
+        BigDecimal effectivePositiveExpect = positiveExpect.subtract(manualOffsetDeduction);
         BigDecimal positiveReceived = BigDecimal.ZERO;
         BigDecimal negativeReceived = BigDecimal.ZERO;
         for (PerformanceFactSummaryDTO fact : receivedFacts) {
@@ -3847,16 +3859,29 @@ public class CommissionApplicationService {
                 negativeReceived = negativeReceived.add(fact.getAmount());
             }
         }
-        if (positiveExpect.signum() > 0 && positiveReceived.compareTo(positiveExpect) < 0) {
+        if (effectivePositiveExpect.signum() > 0 && positiveReceived.compareTo(effectivePositiveExpect) < 0) {
             throw new ServiceException("合同/订单 " + bizKey + " 实收合计 " + positiveReceived.toPlainString()
-                + " 小于待结佣新签合计 " + positiveExpect.toPlainString()
+                + " 小于待结佣新签合计 " + effectivePositiveExpect.toPlainString()
                 + "，暂不能发起结佣（实收到账覆盖新签后方可结佣）");
         }
         if (negativeExpect.signum() < 0 && negativeReceived.compareTo(negativeExpect) > 0) {
             throw new ServiceException("合同/订单 " + bizKey + " 退款到账合计 " + negativeReceived.toPlainString()
                 + " 未达到待冲减新签合计 " + negativeExpect.toPlainString()
-                + "，暂不能发起结佣（退款到账后方可冲减佣金）");
+                + "，暂不能发起结佣（退款到账后方可结佣）");
         }
+    }
+
+    /**
+     * 是否为业绩冲正扣减（MANUAL_OFFSET）生成的负数新签事实。
+     * <p>
+     * 该事实由冲正执行端以源事实 source_key 追加 {@code |MANUAL-OFFSET-} 标记生成；
+     * 实收侧同步走 supersede 下调正向行，不会产生负向实收事实。
+     */
+    private boolean isManualOffsetDeduction(PerformanceFactSummaryDTO fact) {
+        return fact.getAmount() != null
+            && fact.getAmount().signum() < 0
+            && fact.getSourceKey() != null
+            && fact.getSourceKey().contains("|MANUAL-OFFSET-");
     }
 
     private Set<String> currentRoles() {

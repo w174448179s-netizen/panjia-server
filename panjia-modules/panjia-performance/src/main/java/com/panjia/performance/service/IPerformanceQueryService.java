@@ -77,9 +77,10 @@ public interface IPerformanceQueryService {
     List<EmployeeMainDataDTO> searchEmployeeOptions(PerformanceSearchEmployeeOptionsBo query);
 
     /**
-     * 完整业绩查询·按业务键查询合同下明细（查看详情弹窗数据源，覆盖合同全周期）。
+     * 完整业绩查询·按业务键查询合同下明细（查看详情弹窗数据源）。
+     * <p>period 为空时覆盖该业务键全部期间；传 period 时只返回该归属月明细，与列表卡片同月同口径。
      */
-    List<PerformanceSearchDetailVo> searchDetails(String bizNo);
+    List<PerformanceSearchDetailVo> searchDetails(String bizNo, String period);
 
     /**
      * 业绩汇总报表分页（按期间维度月/季/年 + 员工聚合新签业绩）。
