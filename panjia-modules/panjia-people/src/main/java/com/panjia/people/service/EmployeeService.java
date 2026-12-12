@@ -105,4 +105,14 @@ public interface EmployeeService extends PeopleQueryPort, EmployeeCredentialPort
      * @return 新建/跳过/冲突结果
      */
     VirtualEmployeeInitResultVO initVirtualEmployees(List<VirtualEmployeeInitDTO> items, Long operatorId);
+
+    /**
+     * 重置员工工资/合同查询密码（清空已设置的密码）。
+     * <p>
+     * 清空后员工下次进入「工资查询 / 合同查询」会被要求重新设置密码；
+     * 管理员无法查看原密码，只能重置。
+     *
+     * @param employeeId 员工 ID
+     */
+    void resetSalaryQueryPassword(Long employeeId);
 }

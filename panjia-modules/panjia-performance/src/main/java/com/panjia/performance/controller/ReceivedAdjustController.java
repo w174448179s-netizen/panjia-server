@@ -32,7 +32,7 @@ import java.util.List;
  * 审批走工作流 flowCode = perf_received_adjust（申请人 → 总监）：
  * 发起即启动审批，审批通过后由工作流回调自动按分摊快照调整实收明细。
  * <p>
- * 权限码沿用 perf:adjust:*（实收调整菜单挂载同一组权限，避免菜单/角色权限迁移）。
+ * 权限码使用独立的 perf:received:adjust:*，与新签调整 perf:adjust:* 分离，可独立授权。
  */
 @Slf4j
 @Validated
@@ -46,7 +46,7 @@ public class ReceivedAdjustController extends BaseController {
     /**
      * 分页查询实收调整单列表。
      */
-    @SaCheckPermission("perf:adjust:list")
+    @SaCheckPermission("perf:received:adjust:list")
     @GetMapping("/list")
     public R<PageResult<ReceivedAdjust>> list(ReceivedAdjustBo query, PageQuery pageQuery) {
         return R.ok(receivedAdjustService.list(query, pageQuery));
@@ -55,7 +55,7 @@ public class ReceivedAdjustController extends BaseController {
     /**
      * 实收调整列表「业务类型」下拉（数据范围与列表一致）。
      */
-    @SaCheckPermission("perf:adjust:list")
+    @SaCheckPermission("perf:received:adjust:list")
     @GetMapping("/biz-types")
     public R<List<String>> bizTypes(ReceivedAdjustBo query) {
         return R.ok(receivedAdjustService.distinctBizTypes(query));
@@ -64,7 +64,7 @@ public class ReceivedAdjustController extends BaseController {
     /**
      * 查询实收调整单完整详情（含合同信息 + 受影响实收明细与分摊预演）。
      */
-    @SaCheckPermission("perf:adjust:query")
+    @SaCheckPermission("perf:received:adjust:query")
     @GetMapping("/{id}/detail")
     public R<AdjustDetailVo> getDetail(@PathVariable Long id) {
         return R.ok(receivedAdjustService.getDetail(id));
@@ -75,7 +75,7 @@ public class ReceivedAdjustController extends BaseController {
      *
      * @return 调整单 ID
      */
-    @SaCheckPermission("perf:adjust:add")
+    @SaCheckPermission("perf:received:adjust:add")
     @Log(title = "实收调整单", businessType = BusinessType.INSERT)
     @PostMapping
     public R<Long> add(@Validated @RequestBody ReceivedAdjustCreateBo dto) {
@@ -86,7 +86,7 @@ public class ReceivedAdjustController extends BaseController {
     /**
      * 申请人撤回审批中的实收调整单（仅 SUBMITTED、仅发起人；流程实例一并删除，单据置 CANCELLED）。
      */
-    @SaCheckPermission("perf:adjust:add")
+    @SaCheckPermission("perf:received:adjust:add")
     @Log(title = "实收调整单", businessType = BusinessType.UPDATE)
     @PostMapping("/{id}/withdraw")
     public R<Void> withdraw(@PathVariable Long id) {
@@ -97,7 +97,7 @@ public class ReceivedAdjustController extends BaseController {
     /**
      * 前端预检：指定合同在指定实收期间是否存在审批中的实收调整单。
      */
-    @SaCheckPermission("perf:adjust:list")
+    @SaCheckPermission("perf:received:adjust:list")
     @GetMapping("/in-flight-check")
     public R<Boolean> checkInFlight(@RequestParam String contractNo,
                                     @RequestParam String period) {
@@ -107,7 +107,7 @@ public class ReceivedAdjustController extends BaseController {
     /**
      * 认领当前节点待办（实收调整财务/总监节点：事后补赋角色）。
      */
-    @SaCheckPermission("perf:adjust:list")
+    @SaCheckPermission("perf:received:adjust:list")
     @Log(title = "实收调整任务认领", businessType = BusinessType.UPDATE)
     @PostMapping("/{id}/claim")
     public R<Boolean> claim(@PathVariable Long id) {

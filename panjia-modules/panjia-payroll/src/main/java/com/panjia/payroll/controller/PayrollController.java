@@ -1,6 +1,7 @@
 package com.panjia.payroll.controller;
 
 import cn.dev33.satoken.annotation.SaCheckPermission;
+import cn.dev33.satoken.annotation.SaMode;
 import com.panjia.contracts.dto.CommissionItemDTO;
 import com.panjia.contracts.dto.EmployeeMainDataDTO;
 import com.panjia.contracts.port.EmployeeCredentialPort;
@@ -70,7 +71,7 @@ public class PayrollController {
      * 个税回补导入：外部个税系统（扣缴端）算税后回填，覆盖个税、重算实发、重汇总批次。
      * 请求体：员工ID(字符串雪花) → 本月个税。权限沿用算薪权限（同一操作人）。
      */
-    @SaCheckPermission("payroll:batch:calculate")
+    @SaCheckPermission("payroll:batch:taximport")
     @PostMapping("/{id}/tax-import")
     public R<PayrollBatch> importTax(@PathVariable Long id, @RequestBody Map<String, BigDecimal> taxByEmployeeId) {
         return R.ok(batchService.importTax(id, taxByEmployeeId, LoginHelper.getUserId()));
@@ -93,8 +94,8 @@ public class PayrollController {
         return R.ok(batchService.send(id, LoginHelper.getUserId(), LoginHelper.getUsername()));
     }
 
-    /** 批次列表 */
-    @SaCheckPermission("payroll:batch:list")
+    /** 批次列表（工资明细页免开「算薪批次」也能选批次：payroll:detail:list 亦可访问） */
+    @SaCheckPermission(value = {"payroll:batch:list", "payroll:detail:list"}, mode = SaMode.OR)
     @GetMapping
     public R<List<PayrollBatch>> list(@RequestParam(required = false) String period) {
         return R.ok(batchService.list(period));
@@ -176,14 +177,14 @@ public class PayrollController {
     }
 
     /** 导出用：指定期间全部结佣明细（不限门店/员工） */
-    @SaCheckPermission("payroll:detail:list")
+    @SaCheckPermission("payroll:detail:export")
     @GetMapping("/all-commission")
     public R<List<CommissionItemDTO>> allCommission(@RequestParam String period) {
         return R.ok(batchService.listAllCommissionForExport(period));
     }
 
     /** 导出用：指定期间全部新签明细（不限门店/员工） */
-    @SaCheckPermission("payroll:batch:add")
+    @SaCheckPermission("payroll:detail:export")
     @GetMapping("/all-newsign")
     public R<List<CommissionItemDTO>> allNewSign(@RequestParam String period) {
         return R.ok(batchService.listAllNewSignForExport(period));

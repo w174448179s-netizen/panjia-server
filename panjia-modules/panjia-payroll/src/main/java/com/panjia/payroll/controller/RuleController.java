@@ -17,6 +17,7 @@ import org.dromara.common.core.domain.R;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -26,7 +27,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 薪酬规则配置（职级/政策/折算，只影响新算月份，不改历史）。
+ * 薪酬规则配置（职级/政策/折算，按生效版本计算；门店配置支持显式修正历史版本）。
  * <p>配置类接口仅对持有「薪酬规则配置」权限的角色开放（当前仅超管），
  * 避免任意登录用户改写算薪口径。</p>
  */
@@ -65,6 +66,15 @@ public class RuleController {
         return R.ok();
     }
 
+    /** 修正指定门店配置历史版本。 */
+    @SaCheckPermission("payroll:rule:list")
+    @PutMapping("/policy/{id}")
+    public R<Void> updateDeptPolicy(@PathVariable Long id, @RequestBody PolicyRule rule) {
+        rule.setId(id);
+        ruleService.updateDeptPolicyRule(rule);
+        return R.ok();
+    }
+
     @SaCheckPermission("payroll:rule:list")
     @GetMapping("/conversion")
     public R<List<ConversionRule>> conversionList() {
@@ -93,13 +103,17 @@ public class RuleController {
         return R.ok();
     }
 
-    /** 业务组列表（门店的子部门），门店社保标准/月度配置页枚举用；配置与算薪取数统一按组级 deptId。 */
+    /** 薪酬配置页部门枚举：有在职/兼职员工挂靠的部门（含业务组、门店、总监所在根部门），
+     *  保证「哪个部门下有人就有对应配置行」；同时保留全部业务组，便于为新组预配置。
+     *  配置与算薪取数统一按员工所属 deptId。 */
     @SaCheckPermission(value = {"payroll:rule:list", "payroll:batch:list"}, mode = SaMode.OR)
     @GetMapping("/stores")
     public R<List<StoreDeptVo>> storeList() {
         Map<Long, String> stores = peopleQueryPort.findStoreDepts();
-        return R.ok(stores.entrySet().stream()
-            .map(e -> new StoreDeptVo(e.getKey(), e.getValue()))
+        Map<Long, String> depts = new java.util.LinkedHashMap<>(peopleQueryPort.findStaffedDepts());
+        stores.forEach(depts::putIfAbsent);
+        return R.ok(depts.entrySet().stream()
+            .map(e -> new StoreDeptVo(e.getKey(), e.getValue(), stores.containsKey(e.getKey())))
             .toList());
     }
 

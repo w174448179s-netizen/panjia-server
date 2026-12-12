@@ -55,7 +55,7 @@ public interface ReceivedRealFactPort {
      *
      * @param period 归属期间 YYYY-MM；可空，空时跨全部期间聚合（应收取该合同全部期间合计）
      */
-    List<PerformanceContractSummaryDTO> listContractSummaries(String period, Long deptId, Long employeeId, String keyword);
+    List<PerformanceContractSummaryDTO> listContractSummaries(String period, Collection<Long> deptIds, Long employeeId, String keyword);
 
     /**
      * 按业务键集合跨期间返回「每期」有效实收正/负向及链原值（结佣实收按到账月归属结佣单用）。
@@ -63,9 +63,11 @@ public interface ReceivedRealFactPort {
      * （未绑定审批单或审批单 APPROVED）；正负向互不抵消；原值为 sourceKey 链最早一条。
      *
      * @param bizKeys 业务键集合（订单号/合同号）
+     * @param employeeId 员工 ID；非空时只统计该员工明细（员工口径，避免合同全量混入）
+     * @param deptId 门店 ID；非空时只统计该门店及下级明细
      * @return 每行 bizKey + period + 四个方向金额；无实收的期不返回
      */
-    List<PerformanceContractSummaryDTO> listDirectionalPeriodSummaries(Collection<String> bizKeys);
+    List<PerformanceContractSummaryDTO> listDirectionalPeriodSummaries(Collection<String> bizKeys, Long employeeId, Collection<Long> deptIds);
 
     /**
      * 按期间 + 业务键集合（合同号/订单号）统计去重员工数（结佣明细列表跨合同合计用）。
@@ -90,7 +92,7 @@ public interface ReceivedRealFactPort {
      * @param refundFilter 退单三态筛选（可空；REFUND=仅退单，NORMAL=仅正常，空=全部）
      * @return 审批单行（按签约日期倒序，id 次序兜底）；无数据返回空列表
      */
-    List<PerformanceContractSummaryDTO> listApprovedApplies(Long deptId, Long employeeId, String keyword, String bizType,
+    List<PerformanceContractSummaryDTO> listApprovedApplies(Collection<Long> deptIds, Long employeeId, String keyword, String bizType,
                                                             String refundFilter);
 
     /**

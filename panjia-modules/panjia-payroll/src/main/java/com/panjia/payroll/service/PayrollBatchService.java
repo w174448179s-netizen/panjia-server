@@ -19,6 +19,7 @@ import com.panjia.contracts.port.PeriodCloseQueryPort;
 import com.panjia.contracts.dto.ScoreApprovalStatusDTO;
 import com.panjia.contracts.snapshot.EmployeeSnapshot;
 import com.panjia.payroll.domain.BatchStatus;
+import com.panjia.payroll.domain.ManualItem;
 import com.panjia.payroll.domain.ManualItemType;
 import com.panjia.payroll.domain.PayrollBatch;
 import com.panjia.payroll.domain.PayrollDetail;
@@ -37,6 +38,8 @@ import com.panjia.contracts.port.ApprovalAction;
 import com.panjia.contracts.port.ApprovalPort;
 import com.panjia.contracts.port.ApprovalStartCmd;
 import org.dromara.common.core.exception.ServiceException;
+import org.dromara.common.satoken.utils.LoginHelper;
+import org.dromara.system.api.ConfigService;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -66,6 +69,11 @@ import java.util.stream.Collectors;
 @RequiredArgsConstructor
 public class PayrollBatchService {
 
+
+
+    /** 员工工资查询可见月数参数键（参数管理 sys_config）；N<=0 或未配置 = 不限制 */
+    private static final String CONFIG_KEY_SALARY_QUERY_RECENT_MONTHS = "panjia.payroll.salary.query.recent-months";
+
     private final PayrollBatchMapper batchMapper;
     private final PayrollDetailMapper detailMapper;
     private final PayrollEmployeeSnapshotMapper empSnapshotMapper;
@@ -82,6 +90,8 @@ public class PayrollBatchService {
     private final ApplicationEventPublisher eventPublisher;
     private final ApprovalPort approvalPort;
     private final EmployeeMainDataQueryPort employeeMainDataQueryPort;
+    /** 角色数据权限解析（完全按 sys_role.data_scope） */
+    private final com.panjia.common.datascope.PanjiaDataScopeService dataScopeService;
     private final ConversionFactorPort conversionFactorPort;
     private final PeopleAttendanceApprovalQueryPort attendanceApprovalQueryPort;
     private final PeopleScoreApprovalQueryPort scoreApprovalQueryPort;
@@ -91,6 +101,7 @@ public class PayrollBatchService {
     private final CommissionPerformanceQueryPort commissionPerformanceQueryPort;
     private final PromotionService promotionService;
     private final ISelfPurchaseService selfPurchaseService;
+    private final ConfigService configService;
 
     // ==================== 创建 ====================
 
@@ -455,7 +466,7 @@ public class PayrollBatchService {
 
         // ====== 组级聚合：新签 + 社保业绩扣款（标准×计缴人数）+ 新签与结佣差额 ======
         // 口径：店长/总监均按所在组别计算团队提成，不再向上归一到门店（2026-10-12 改）
-        // 社保业绩扣款 = DEPT 政策 socialStandard（每人每月固定额）× 计缴参保人数
+        // 社保业绩扣款 = DEPT 政策 baseSocial（门店社保基数，每人每月）× 计缴参保人数
         //   计缴人数口径：非兼职 + 参保 + 个人社保比例>30%，按组别合计
         // 新签与结佣差额 = 组级当月配置（pj_payroll_dept_monthly_config），未配置=0
         Map<Long, BigDecimal> deptDiffConfig = deptMonthlyConfigService.loadDiffForPeriod(period);
@@ -475,13 +486,16 @@ public class PayrollBatchService {
         Map<Long, Integer> deptInsuredCountMap = new HashMap<>();
 
         // 组级计缴参保人数：按员工所在组别直接统计。
+        // 店长本人社保统一不计入任何团队业绩的社保业绩扣款（2026-12 定稿，店长/总监两套口径均剔除，
+        // 修复各门店店长是否计入不一致——如锦城名都店少统计一人）
         // 「不计入店长团队」联动（2026-10-19）：被排除人员只从**店长口径**人数剔除；
-        // 总监用原始人数口径（headcountAll），社保扣款两套分开
+        // 总监仍用原始人数口径（headcountAll，含被排除员工），社保扣款两套分开
         Map<Long, Integer> headcountByDept = new HashMap<>();
         Map<Long, Integer> headcountAll = new HashMap<>();
         for (EmployeeSnapshot es : employees) {
             if (es.getDeptId() == null) continue;
             if (!SalaryCalculationEngine.isInsuredHeadcount(es, input.snapshot)) continue;
+            if (SalaryCalculationEngine.isStoreManager(es)) continue;
             headcountAll.merge(es.getDeptId(), 1, Integer::sum);
             if (Boolean.TRUE.equals(es.getExcludeTeam())) continue;
             headcountByDept.merge(es.getDeptId(), 1, Integer::sum);
@@ -489,12 +503,12 @@ public class PayrollBatchService {
         Map<Long, BigDecimal> deptSocialRaw = new HashMap<>();
         for (Map.Entry<Long, Integer> entry : headcountAll.entrySet()) {
             deptSocialRaw.put(entry.getKey(),
-                input.snapshot.deptSocialStandard(entry.getKey()).multiply(BigDecimal.valueOf(entry.getValue())));
+                input.snapshot.baseSocial(entry.getKey()).multiply(BigDecimal.valueOf(entry.getValue())));
         }
         for (Map.Entry<Long, Integer> entry : headcountByDept.entrySet()) {
             Long deptId = entry.getKey();
             int count = entry.getValue();
-            BigDecimal standard = input.snapshot.deptSocialStandard(deptId);
+            BigDecimal standard = input.snapshot.baseSocial(deptId);
             deptInsuredCountMap.put(deptId, count);
             deptStandardMap.put(deptId, standard);
             deptSocial.put(deptId, standard.multiply(BigDecimal.valueOf(count)));
@@ -966,16 +980,84 @@ public class PayrollBatchService {
     }
 
     public List<PayrollDetail> listDetails(Long batchId) {
-        return detailMapper.selectByBatchId(batchId);
+        List<PayrollDetail> details = detailMapper.selectByBatchId(batchId);
+        // 按当前登录人数据范围过滤：不受限→全量；仅本人→本人；部门范围→范围内门店
+        var scope = dataScopeService.resolve();
+        if (!scope.isUnrestricted()) {
+            if (scope.isSelfOnly()) {
+                Long myEmpId = myEmployeeId();
+                details = details.stream()
+                    .filter(d -> myEmpId != null && Objects.equals(d.getEmployeeId(), myEmpId))
+                    .toList();
+            } else {
+                var allowed = scope.getDeptIds();
+                details = details.stream()
+                    .filter(d -> d.getDeptId() != null && allowed.contains(d.getDeptId()))
+                    .toList();
+            }
+        }
+        if (!details.isEmpty()) {
+            fillManualItemDetails(details, details.get(0).getPeriod());
+        }
+        return details;
+    }
+
+    /** 按员工附加当期已审批的其他收入/支出逐笔记录，供组织端与本人端展示说明。 */
+    private void fillManualItemDetails(List<PayrollDetail> details, String period) {
+        Map<Long, List<ManualItem>> itemsByEmployee = manualItemService.loadApprovedForPeriod(period);
+        for (PayrollDetail detail : details) {
+            List<ManualItem> items = itemsByEmployee.getOrDefault(detail.getEmployeeId(), List.of());
+            detail.setOtherIncomeItems(items.stream()
+                .filter(item -> item.getItemType() == ManualItemType.OTHER_INCOME)
+                .collect(Collectors.toList()));
+            detail.setOtherDeductItems(items.stream()
+                .filter(item -> item.getItemType() == ManualItemType.OTHER_DEDUCT)
+                .collect(Collectors.toList()));
+        }
     }
 
     // ==================== 本人工资查询（数据范围强制为登录人本人） ====================
+
+    /**
+     * 员工工资查询时间窗口：从按归属月倒序的期间列表中，保留最近 N 个月。
+     * <p>
+     * N 取自参数管理 {@code panjia.payroll.salary.query.recent-months}；
+     * N<=0 或未配置/解析失败时返回全部期间（不限制，保持原行为）。
+     */
+    private Set<String> limitToRecentQueryMonths(List<String> periodsDesc) {
+        Integer months = configService.getConfigInt(CONFIG_KEY_SALARY_QUERY_RECENT_MONTHS);
+        if (months == null || months <= 0 || periodsDesc.size() <= months) {
+            return new HashSet<>(periodsDesc);
+        }
+        return new HashSet<>(periodsDesc.subList(0, months));
+    }
+
+    /** 本人对员工可见批次的归属月（去重，YYYY-MM 倒序）；用于时间窗口越权判定 */
+    private List<String> myVisiblePeriodsDesc(Long employeeId) {
+        List<Long> batchIds = detailMapper.selectByEmployeeId(employeeId).stream()
+            .map(PayrollDetail::getBatchId)
+            .filter(Objects::nonNull)
+            .distinct()
+            .toList();
+        if (batchIds.isEmpty()) {
+            return List.of();
+        }
+        return batchMapper.selectBatchIds(batchIds).stream()
+            .filter(PayrollBatch::visibleToEmployee)
+            .map(PayrollBatch::getPeriod)
+            .filter(Objects::nonNull)
+            .distinct()
+            .sorted(Comparator.reverseOrder())
+            .toList();
+    }
 
     /**
      * 列出当前登录人有工资明细的批次（期间倒序）。
      * <p>
      * employeeId 只能由登录用户经 {@link EmployeeMainDataQueryPort#getByUserId} 解析，
      * 接口不接受任何员工参数；账号未关联员工档案时返回空列表（前端展示空态）。
+     * 受参数管理 {@code panjia.payroll.salary.query.recent-months} 限制：仅返回最近 N 个月
+     * （以本人最新可见批次为锚点）的批次；N<=0 或未配置时返回全部可见批次。
      */
     public List<PayrollBatch> listMyBatches(Long userId) {
         EmployeeMainDataDTO me = employeeMainDataQueryPort.getByUserId(userId);
@@ -984,15 +1066,25 @@ public class PayrollBatchService {
         }
         List<Long> batchIds = detailMapper.selectByEmployeeId(me.getEmployeeId()).stream()
             .map(PayrollDetail::getBatchId)
+            .filter(Objects::nonNull)
             .distinct()
             .collect(Collectors.toList());
         if (batchIds.isEmpty()) {
             return List.of();
         }
         // 只列出对员工可见的批次：已发送工资条 或 已锁定/已发放（历史批次天然可见，兼容发送功能上线前数据）
-        return batchMapper.selectBatchIds(batchIds).stream()
+        List<PayrollBatch> visible = batchMapper.selectBatchIds(batchIds).stream()
             .filter(PayrollBatch::visibleToEmployee)
             .sorted(Comparator.comparing(PayrollBatch::getPeriod).reversed())
+            .collect(Collectors.toList());
+        // 时间窗口：仅保留最近 N 个归属月的批次（N<=0 不限制）
+        Set<String> allowedPeriods = limitToRecentQueryMonths(visible.stream()
+            .map(PayrollBatch::getPeriod)
+            .filter(Objects::nonNull)
+            .distinct()
+            .toList());
+        return visible.stream()
+            .filter(b -> allowedPeriods.contains(b.getPeriod()))
             .collect(Collectors.toList());
     }
 
@@ -1016,6 +1108,11 @@ public class PayrollBatchService {
         if (!batch.visibleToEmployee()) {
             throw new ServiceException("该批次工资尚未发送，请等待人事发送工资条");
         }
+        // 时间窗口越权防护：防止绕过批次列表，直接按 batchId 查看窗口外的历史工资
+        if (!limitToRecentQueryMonths(myVisiblePeriodsDesc(me.getEmployeeId())).contains(batch.getPeriod())) {
+            throw new ServiceException("该批次工资不在可查询时间范围内");
+        }
+        fillManualItemDetails(List.of(detail), batch.getPeriod());
         MyPayrollDetailVo vo = new MyPayrollDetailVo();
         vo.setBatch(batch);
         vo.setDetail(detail);
@@ -1082,6 +1179,10 @@ public class PayrollBatchService {
         if (me == null || me.getEmployeeId() == null) {
             return List.of();
         }
+        // 时间窗口：与工资批次列表一致，窗口外期间不返回结佣明细
+        if (!limitToRecentQueryMonths(myVisiblePeriodsDesc(me.getEmployeeId())).contains(period)) {
+            return List.of();
+        }
         return enrichConvertedAmounts(commissionQueryPort.findLockedByEmployee(period, me.getEmployeeId()));
     }
 
@@ -1089,7 +1190,8 @@ public class PayrollBatchService {
      * 组织工资明细页（总监/财务）：查指定员工在指定期间的已审批结佣明细（含合同/房源/比例 enrichment）。
      */
     public List<CommissionItemDTO> listCommissionTrace(String period, Long employeeId) {
-        return enrichConvertedAmounts(commissionQueryPort.findLockedByEmployee(period, employeeId));
+        return applyScopeToCommissionItems(
+            enrichConvertedAmounts(commissionQueryPort.findLockedByEmployee(period, employeeId)));
     }
 
     /**
@@ -1101,14 +1203,37 @@ public class PayrollBatchService {
         if (me == null || me.getDeptId() == null) {
             return List.of();
         }
-        return enrichConvertedAmounts(commissionQueryPort.findNewSignByDept(period, me.getDeptId()));
+        // 时间窗口：与工资批次列表一致，窗口外期间不返回门店新签明细
+        if (me.getEmployeeId() != null
+            && !limitToRecentQueryMonths(myVisiblePeriodsDesc(me.getEmployeeId())).contains(period)) {
+            return List.of();
+        }
+        // 数据权限完全按角色 data_scope：仅本人→本人；部门范围→角色门店（未配置则本人门店）
+        var scope = dataScopeService.resolve();
+        if (scope.isSelfOnly()) {
+            return enrichConvertedAmounts(commissionQueryPort.findNewSignByDept(period, me.getDeptId()).stream()
+                .filter(it -> Objects.equals(it.getEmployeeId(), me.getEmployeeId()))
+                .toList());
+        }
+        List<Long> deptIds = scope.isUnrestricted() || scope.getRoots().isEmpty()
+            ? List.of(me.getDeptId())
+            : new java.util.ArrayList<>(scope.getRoots());
+        java.util.Map<Object, CommissionItemDTO> merged = new java.util.LinkedHashMap<>();
+        for (Long deptId : deptIds) {
+            for (CommissionItemDTO item : commissionQueryPort.findNewSignByDept(period, deptId)) {
+                merged.putIfAbsent(item.getItemId() != null ? item.getItemId() : item, item);
+            }
+        }
+        return enrichConvertedAmounts(new java.util.ArrayList<>(merged.values()));
     }
+
 
     /**
      * 组织工资明细页（总监/财务）：查指定门店团队成员的新签明细。
      */
     public List<CommissionItemDTO> listTeamNewSign(String period, Long deptId) {
-        return enrichConvertedAmounts(commissionQueryPort.findNewSignByDept(period, deptId));
+        return applyScopeToCommissionItems(
+            enrichConvertedAmounts(commissionQueryPort.findNewSignByDept(period, deptId)));
     }
 
     /**
@@ -1119,17 +1244,48 @@ public class PayrollBatchService {
      */
     public List<CommissionItemDTO> listAllCommissionForExport(String period) {
         List<CommissionItemDTO> locked = commissionQueryPort.findLocked(period, null);
-        if (locked != null && !locked.isEmpty()) {
-            return enrichConvertedAmounts(locked);
-        }
-        return enrichConvertedAmounts(commissionQueryPort.findRealFacts(period, null));
+        List<CommissionItemDTO> items = (locked != null && !locked.isEmpty())
+            ? locked
+            : commissionQueryPort.findRealFacts(period, null);
+        return applyScopeToCommissionItems(enrichConvertedAmounts(items));
     }
 
     /**
      * 导出用：查指定期间全部新签明细（deptId=null 不限门店）。
      */
     public List<CommissionItemDTO> listAllNewSignForExport(String period) {
-        return enrichConvertedAmounts(commissionQueryPort.findNewSignByDept(period, null));
+        return applyScopeToCommissionItems(
+            enrichConvertedAmounts(commissionQueryPort.findNewSignByDept(period, null)));
+    }
+
+    /** 当前登录人关联的员工 ID（用于「仅本人」数据权限过滤）；无档案返回 null */
+    private Long myEmployeeId() {
+        EmployeeMainDataDTO me = employeeMainDataQueryPort.getByUserId(LoginHelper.getUserId());
+        return me == null ? null : me.getEmployeeId();
+    }
+
+    /**
+     * 按当前登录人数据范围过滤结佣/新签明细：不受限原样返回；仅本人按 employeeId；部门范围按 deptId。
+     * 用于工资明细页与导出/追溯接口，避免仅授 payroll:detail:list 的角色越权看到全公司数据。
+     */
+    private List<CommissionItemDTO> applyScopeToCommissionItems(List<CommissionItemDTO> items) {
+        if (items == null || items.isEmpty()) {
+            return items;
+        }
+        var scope = dataScopeService.resolve();
+        if (scope.isUnrestricted()) {
+            return items;
+        }
+        if (scope.isSelfOnly()) {
+            Long myEmpId = myEmployeeId();
+            return items.stream()
+                .filter(it -> myEmpId != null && Objects.equals(it.getEmployeeId(), myEmpId))
+                .toList();
+        }
+        var allowed = scope.getDeptIds();
+        return items.stream()
+            .filter(it -> it.getDeptId() != null && allowed.contains(it.getDeptId()))
+            .toList();
     }
 
     /**

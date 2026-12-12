@@ -20,6 +20,31 @@ import java.util.Map;
 @Mapper
 public interface ReceivedDetailMapper extends BaseMapper<ReceivedDetail> {
 
+    /** 同合同/订单、归属月、员工和金额的 ACTIVE 实收数量，用于理房通去化补录防重。 */
+    @Select("""
+        <script>
+        SELECT COUNT(1)
+        FROM pj_received_detail rd
+        JOIN pj_received_contract rc ON rc.id = rd.contract_id
+        WHERE rd.detail_status = 'ACTIVE'
+          AND rd.period = #{period}
+          AND rd.performance_amount = #{amount}
+          AND (rc.contract_no = #{contractNo} OR rc.order_no = #{contractNo}
+               OR rc.contract_no = #{orderNo} OR rc.order_no = #{orderNo})
+          AND (1 = 0
+               <if test="employeeId != null">OR rd.employee_id = #{employeeId}</if>
+               <if test="employeeExternalCode != null and employeeExternalCode != ''">
+                   OR rd.employee_external_code = #{employeeExternalCode}
+               </if>)
+        </script>
+        """)
+    long countSameAmount(@Param("contractNo") String contractNo,
+                         @Param("orderNo") String orderNo,
+                         @Param("period") String period,
+                         @Param("employeeId") Long employeeId,
+                         @Param("employeeExternalCode") String employeeExternalCode,
+                         @Param("amount") BigDecimal amount);
+
     /**
      * 按员工口径合计实收金额：指定单据集合内该员工的 ACTIVE 明细合计。
      * <p>
@@ -121,6 +146,27 @@ public interface ReceivedDetailMapper extends BaseMapper<ReceivedDetail> {
     List<Map<String, Object>> selectActiveAggregatesByContractIds(@Param("contractIds") Collection<Long> contractIds);
 
     /**
+     * 某合同全部归属月的 ACTIVE 实收，按员工汇总（去化模式全周期审批口径）。
+     */
+    @Select("""
+        SELECT COALESCE(rd.employee_id, 0) AS "employeeId",
+               COALESCE(SUM(rd.performance_amount), 0) AS "amount"
+        FROM pj_received_detail rd
+        JOIN pj_received_contract rc ON rc.id = rd.contract_id
+        WHERE rd.detail_status = 'ACTIVE'
+          AND (rc.contract_no = #{contractNo} OR rc.order_no = #{contractNo})
+        GROUP BY COALESCE(rd.employee_id, 0)
+        UNION ALL
+        SELECT a.employee_id AS "employeeId",
+               SUM(a.target_amount - a.original_amount) AS "amount"
+        FROM pj_perf_received_adjust a
+        WHERE a.status NOT IN ('EXECUTED', 'REJECTED')
+          AND (a.contract_no = #{contractNo} OR a.order_no = #{contractNo})
+        GROUP BY a.employee_id
+        """)
+    List<Map<String, Object>> selectActiveByContractGroupEmployee(@Param("contractNo") String contractNo);
+
+    /**
      * 取批次内 ACTIVE 明细涉及的合同 ID（冲销前快照，用于冲销后重算这些合同的聚合）。
      */
     @Select("""
@@ -146,7 +192,7 @@ public interface ReceivedDetailMapper extends BaseMapper<ReceivedDetail> {
     @Select("""
         <script>
         WITH grp AS (
-            SELECT CASE WHEN rc.biz_type IN ('一手房','房产金融','家装荐客') THEN COALESCE(NULLIF(rc.order_no,''), NULLIF(rc.contract_no,'')) ELSE COALESCE(NULLIF(rc.contract_no,''), NULLIF(rc.order_no,'')) END AS biz_key,
+            SELECT CASE WHEN rc.biz_type IN ('一手房','房产金融','家装荐客','金融') THEN COALESCE(NULLIF(rc.order_no,''), NULLIF(rc.contract_no,'')) ELSE COALESCE(NULLIF(rc.contract_no,''), NULLIF(rc.order_no,'')) END AS biz_key,
                    MAX(rc.contract_no) AS contract_no,
                    MAX(rc.order_no) AS order_no,
                    MAX(rc.biz_type) AS biz_type,
@@ -174,7 +220,7 @@ public interface ReceivedDetailMapper extends BaseMapper<ReceivedDetail> {
                     AND (ra.order_no = rc.order_no
                          OR (rc.order_no IS NULL AND ra.contract_no = rc.contract_no))
               )
-            GROUP BY CASE WHEN rc.biz_type IN ('一手房','房产金融','家装荐客') THEN COALESCE(NULLIF(rc.order_no,''), NULLIF(rc.contract_no,'')) ELSE COALESCE(NULLIF(rc.contract_no,''), NULLIF(rc.order_no,'')) END, rc.period
+            GROUP BY CASE WHEN rc.biz_type IN ('一手房','房产金融','家装荐客','金融') THEN COALESCE(NULLIF(rc.order_no,''), NULLIF(rc.contract_no,'')) ELSE COALESCE(NULLIF(rc.contract_no,''), NULLIF(rc.order_no,'')) END, rc.period
         )
         SELECT grp.contract_no AS "contractNo",
                grp.order_no AS "orderNo",
@@ -194,7 +240,7 @@ public interface ReceivedDetailMapper extends BaseMapper<ReceivedDetail> {
                OR grp.order_no LIKE CONCAT('%', #{keyword}::text, '%')
                OR grp.property_address LIKE CONCAT('%', #{keyword}::text, '%'))
         </if>
-        <if test="deptId != null">
+        <if test="deptIds != null and deptIds.size() > 0">
           AND EXISTS (
               SELECT 1
               FROM pj_received_detail d2
@@ -203,19 +249,20 @@ public interface ReceivedDetailMapper extends BaseMapper<ReceivedDetail> {
                      ON (e2.employee_id = d2.employee_id
                          OR (d2.employee_id IS NULL AND e2.employee_code = d2.employee_external_code))
               LEFT JOIN sys_dept sd ON sd.dept_id = COALESCE(d2.dept_id, c2.dept_id, e2.dept_id)
-              WHERE (CASE WHEN c2.biz_type IN ('一手房','房产金融','家装荐客') THEN COALESCE(NULLIF(c2.order_no,''), NULLIF(c2.contract_no,'')) ELSE COALESCE(NULLIF(c2.contract_no,''), NULLIF(c2.order_no,'')) END) = grp.biz_key
+              WHERE (CASE WHEN c2.biz_type IN ('一手房','房产金融','家装荐客','金融') THEN COALESCE(NULLIF(c2.order_no,''), NULLIF(c2.contract_no,'')) ELSE COALESCE(NULLIF(c2.contract_no,''), NULLIF(c2.order_no,'')) END) = grp.biz_key
                 AND c2.period = grp.period
                 AND d2.detail_status = 'ACTIVE'
                 AND d2.received_apply_id IS NULL
-                AND (sd.dept_id = #{deptId}
-                     OR sd.ancestors LIKE CONCAT('%', #{deptId}, '%'))
+                AND sd.dept_id IN
+                <foreach collection="deptIds" item="scopeDeptId" open="(" separator="," close=")">#{scopeDeptId}</foreach>
           )
         </if>
+        <if test="deptIds != null and deptIds.size() == 0">AND 1 = 0</if>
         ORDER BY grp.business_date DESC, grp.biz_key
         </script>
         """)
     List<Map<String, Object>> selectPendingGroups(@Param("period") String period,
-                                                  @Param("deptId") Long deptId,
+                                                  @Param("deptIds") java.util.Collection<Long> deptIds,
                                                   @Param("keyword") String keyword,
                                                   @Param("bizType") String bizType,
                                                   @Param("employeeId") Long employeeId);

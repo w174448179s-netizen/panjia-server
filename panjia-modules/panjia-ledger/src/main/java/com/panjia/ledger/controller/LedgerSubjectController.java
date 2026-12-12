@@ -33,6 +33,17 @@ public class LedgerSubjectController {
         return R.ok(subjectService.list(direction));
     }
 
+    /**
+     * 科目下拉选项（录入页只读使用）。
+     * <p>权限取录入列表 {@code ledger:entry:list}，避免录入页依赖「收支科目配置」管理权限，
+     * 导致仅有录入权限、无科目配置权限的角色进入录入页即 403。</p>
+     */
+    @SaCheckPermission("ledger:entry:list")
+    @GetMapping("/options")
+    public R<List<LedgerSubject>> options(@RequestParam(required = false) String direction) {
+        return R.ok(subjectService.list(direction));
+    }
+
     @SaCheckPermission("ledger:subject:add")
     @PostMapping
     public R<Long> create(@RequestBody LedgerSubject subject) {

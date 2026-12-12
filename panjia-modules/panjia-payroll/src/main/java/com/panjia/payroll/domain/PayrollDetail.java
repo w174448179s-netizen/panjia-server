@@ -13,6 +13,7 @@ import java.io.Serial;
 import java.io.Serializable;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.List;
 
 /** 工资明细（一人一条） */
 @Data
@@ -79,6 +80,12 @@ public class PayrollDetail implements Serializable {
      * 按员工指派方案落库（未指派=默认方案）；未触发扣减也落地，供前端展示口径与推导链。
      */
     private String perfCalcProcess;
+    /**
+     * 社保扣款计算过程 JSON：{mode:RATIO/CUSTOM/LEVEL_FIXED/EXEMPT, level, base:门店社保基数,
+     * ratio:职级个人比例(仅RATIO), fee:个人扣款, employer:公司承担}。
+     * 历史批次为空，前端仅展示金额不臆造基数/比例。
+     */
+    private String socialCalcProcess;
 
     /** 员工核对时间（纯留痕标记，员工在工资查询页点"核对"写入；批次锁定后不可核对，null=未核对） */
     private LocalDateTime ackTime;
@@ -94,9 +101,9 @@ public class PayrollDetail implements Serializable {
     // 店长/总监 sheet 展示字段（V160012 落地，对齐天街工资表 2026.08 列结构）
     /** 门店当月新签计薪业绩合计（折算后，店长/总监展示用） */
     private BigDecimal deptNewSignTotal;
-    /** 门店社保业绩扣款（门店社保扣减标准 × 计缴参保人数，店长/总监「社保业绩扣款」列） */
+    /** 门店社保业绩扣款（门店社保基数 × 计缴参保人数，店长/总监「社保业绩扣款」列） */
     private BigDecimal deptEmployerSocialTotal;
-    /** 门店社保扣减标准（每人每月固定额，DEPT 政策 socialStandard） */
+    /** 门店社保基数（每人每月，DEPT 政策 baseSocial） */
     private BigDecimal deptSocialStandard;
     /** 门店计缴参保人数（非兼职 + 参保 + 个人社保比例>30%，按门店及下属组别人数合计） */
     private Integer deptInsuredCount;
@@ -156,4 +163,12 @@ public class PayrollDetail implements Serializable {
     @TableField(exist = false)
     @Translation(type = TransConstant.DEPT_ID_TO_NAME, mapper = "deptId")
     private String deptName;
+
+    /** 当期已审批的其他收入逐笔记录（查询时组装，非入库字段） */
+    @TableField(exist = false)
+    private List<ManualItem> otherIncomeItems;
+
+    /** 当期已审批的其他支出逐笔记录（查询时组装，非入库字段） */
+    @TableField(exist = false)
+    private List<ManualItem> otherDeductItems;
 }

@@ -444,22 +444,23 @@ public class CommissionPerformanceAdapter implements CommissionPerformanceQueryP
     }
 
     @Override
-    public List<PerformanceContractSummaryDTO> listContractSummaries(String period, Long deptId, String factType, Long employeeId, String keyword) {
+    public List<PerformanceContractSummaryDTO> listContractSummaries(String period, java.util.Collection<Long> deptIds, String factType, Long employeeId, String keyword) {
         if (isReal(factType)) {
             ReceivedRealFactPort port = realPort();
             return port == null ? Collections.emptyList()
-                : port.listContractSummaries(period, deptId, employeeId, keyword);
+                : port.listContractSummaries(period, deptIds, employeeId, keyword);
         }
-        return factMapper.selectContractSummaries(period, factType, deptId, employeeId, keyword);
+        return factMapper.selectContractSummaries(period, factType, deptIds, employeeId, keyword);
     }
 
     @Override
-    public List<PerformanceContractSummaryDTO> listDirectionalPeriodSummaries(Collection<String> bizKeys, String factType) {
+    public List<PerformanceContractSummaryDTO> listDirectionalPeriodSummaries(Collection<String> bizKeys, String factType,
+                                                                             Long employeeId, java.util.Collection<Long> deptIds) {
         if (!isReal(factType) || bizKeys == null || bizKeys.isEmpty()) {
             return Collections.emptyList();
         }
         ReceivedRealFactPort port = realPort();
-        return port == null ? Collections.emptyList() : port.listDirectionalPeriodSummaries(bizKeys);
+        return port == null ? Collections.emptyList() : port.listDirectionalPeriodSummaries(bizKeys, employeeId, deptIds);
     }
 
     @Override
@@ -475,11 +476,11 @@ public class CommissionPerformanceAdapter implements CommissionPerformanceQueryP
     }
 
     @Override
-    public List<PerformanceContractSummaryDTO> listApprovedApplies(Long deptId, Long employeeId, String keyword, String bizType,
+    public List<PerformanceContractSummaryDTO> listApprovedApplies(java.util.Collection<Long> deptIds, Long employeeId, String keyword, String bizType,
                                                                    String refundFilter) {
         // 实收审批单行全部落在实收域；performance 域无 PERF_REAL 数据，端口缺失时返回空
         ReceivedRealFactPort port = realPort();
-        return port == null ? Collections.emptyList() : port.listApprovedApplies(deptId, employeeId, keyword, bizType, refundFilter);
+        return port == null ? Collections.emptyList() : port.listApprovedApplies(deptIds, employeeId, keyword, bizType, refundFilter);
     }
 
     @Override
@@ -551,7 +552,10 @@ public class CommissionPerformanceAdapter implements CommissionPerformanceQueryP
 
     /**
      * 「是否有在途新签调整单」判定（2026-10-17 结佣发起闸门补强用）：
-     * pj_perf_adjust 状态 SUBMITTED/APPROVED（进行中未执行）且业务键命中合同号/订单号即 true。
+     * pj_perf_adjust 状态 SUBMITTED/APPROVED（进行中未执行）且业务键命中即 true。
+     * <p>
+     * 同合同多订单防串单（2026-11-22）：订单号命中始终有效（兼容 order_no 误填合同号的历史脏数据）；
+     * 合同号命中仅对「无订单号」的合同级调整生效，避免同合同其它订单的在途调整误拦本单。
      */
     @Override
     public boolean hasInflightExpectAdjust(java.util.Collection<String> bizKeys) {
@@ -560,8 +564,10 @@ public class CommissionPerformanceAdapter implements CommissionPerformanceQueryP
         }
         return adjustMapper.selectCount(new LambdaQueryWrapper<PerformanceAdjust>()
             .in(PerformanceAdjust::getStatus, AdjustStatus.SUBMITTED, AdjustStatus.APPROVED)
-            .and(w -> w.in(PerformanceAdjust::getContractNo, bizKeys)
-                .or().in(PerformanceAdjust::getOrderNo, bizKeys))) > 0;
+            .and(w -> w.in(PerformanceAdjust::getOrderNo, bizKeys)
+                .or(x -> x.in(PerformanceAdjust::getContractNo, bizKeys)
+                    .and(y -> y.isNull(PerformanceAdjust::getOrderNo)
+                        .or().eq(PerformanceAdjust::getOrderNo, ""))))) > 0;
     }
 
     // ==================== 历史工资导入（HISTORY_PAYROLL）结佣建单支撑 ====================

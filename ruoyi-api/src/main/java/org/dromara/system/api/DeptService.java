@@ -53,4 +53,13 @@ public interface DeptService {
      */
     List<Long> selectDeptAndChildById(Long deptId);
 
+    /**
+     * 批量查询部门的祖先链（{@code sys_dept.ancestors}，逗号分隔，如 {@code "0,100"}）。
+     * 用于自定义数据权限去重：识别"半选祖先"节点，避免把根部门展开成全量。
+     *
+     * @param deptIds 部门 ID 集合
+     * @return Map，key 为部门 ID，value 为该部门的 ancestors 字段；查不到的部门不包含在结果中
+     */
+    Map<Long, String> selectDeptAncestorsByIds(Collection<Long> deptIds);
+
 }

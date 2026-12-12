@@ -617,4 +617,56 @@ public class SysRoleServiceImpl implements ISysRoleService, RoleService {
         return StreamUtils.toMap(list, SysRole::getRoleId, SysRole::getRoleName);
     }
 
+    /**
+     * 查询角色自定义数据权限勾选的部门 ID 列表（sys_role_dept）。
+     *
+     * @param roleId 角色 ID
+     * @return 部门 ID 列表；未配置时返回空列表
+     */
+    @Override
+    public List<Long> selectRoleDeptIds(Long roleId) {
+        if (ObjectUtil.isNull(roleId)) {
+            return Collections.emptyList();
+        }
+        return roleDeptMapper.lambda()
+            .select(SysRoleDept::getDeptId)
+            .eq(SysRoleDept::getRoleId, roleId)
+            .list()
+            .stream()
+            .map(SysRoleDept::getDeptId)
+            .filter(ObjectUtil::isNotNull)
+            .toList();
+    }
+
+    /**
+     * 查询用户拥有的、且已授权指定菜单的角色 ID 列表。
+     */
+    @Override
+    public List<Long> selectRoleIdsByUserIdAndMenuId(Long userId, Long menuId) {
+        if (ObjectUtil.isNull(userId) || ObjectUtil.isNull(menuId)) {
+            return Collections.emptyList();
+        }
+        List<Long> userRoleIds = userRoleMapper.lambda()
+            .select(SysUserRole::getRoleId)
+            .eq(SysUserRole::getUserId, userId)
+            .list()
+            .stream()
+            .map(SysUserRole::getRoleId)
+            .filter(ObjectUtil::isNotNull)
+            .toList();
+        if (userRoleIds.isEmpty()) {
+            return Collections.emptyList();
+        }
+        return roleMenuMapper.lambda()
+            .select(SysRoleMenu::getRoleId)
+            .eq(SysRoleMenu::getMenuId, menuId)
+            .in(SysRoleMenu::getRoleId, userRoleIds)
+            .list()
+            .stream()
+            .map(SysRoleMenu::getRoleId)
+            .filter(ObjectUtil::isNotNull)
+            .distinct()
+            .toList();
+    }
+
 }

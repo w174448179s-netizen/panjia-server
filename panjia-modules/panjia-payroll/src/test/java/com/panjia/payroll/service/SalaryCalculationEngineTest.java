@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -134,6 +135,35 @@ class SalaryCalculationEngineTest {
         // 应发 = 57600
         assertEquals(0, new BigDecimal("57600.00").compareTo(d.getGross()));
         assertTrue(d.getNet().compareTo(BigDecimal.ZERO) > 0);
+    }
+
+    @Test
+    void testExternalSocialStatusSkipsDefaultSocialFee() {
+        EmployeeSnapshot e = emp("EXT001", "A2", "经纪人");
+        e.setSocialStatus("EXTERNAL");
+        e.setSocialFee(BigDecimal.ZERO);
+        SalaryCalculationEngine.CalcInput input = new SalaryCalculationEngine.CalcInput();
+        input.period = "2026-11";
+        input.employees = List.of(e);
+        input.lockedByEmp = Map.of(e.getEmployeeId(), List.of(item(e.getEmployeeId(), new BigDecimal("100000"), "SECOND_HAND")));
+        input.newsignByEmp = new HashMap<>();
+        input.deptNewSignTotal = Map.of(1L, BigDecimal.ZERO);
+        input.snapshot = buildSnapshot();
+        input.bonusIncome = new HashMap<>();
+        input.otherIncomeMap = new HashMap<>();
+        input.manualDeduct = new HashMap<>();
+        input.negativeBalance = new HashMap<>();
+        input.cumulativeTax = new HashMap<>();
+        input.cumulativeTaxable = new HashMap<>();
+        input.monthsEmployed = Map.of(e.getEmployeeId(), 1);
+        input.scoreFacts = Map.of(e.getEmployeeId(), factsA());
+        input.qualifiedApprenticeCount = new HashMap<>();
+
+        PayrollDetail d = engine.calculate(input).get(0);
+        assertEquals(0, BigDecimal.ZERO.compareTo(d.getSocialFee()));
+        assertEquals(0, BigDecimal.ZERO.compareTo(d.getEmployerSocial()));
+        assertEquals(0, new BigDecimal("57600.00").compareTo(d.getCommissionIncome()));
+        assertFalse(SalaryCalculationEngine.isInsuredHeadcount(e, input.snapshot));
     }
 
     /** S-6: 店长保底未触发 — 团队 9000 + 个人新签 3000 = 12000 ≥ 8000 → 当月发 9000，个人新签递延 */

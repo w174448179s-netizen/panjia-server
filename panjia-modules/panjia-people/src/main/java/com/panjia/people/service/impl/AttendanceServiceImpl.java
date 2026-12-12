@@ -6,6 +6,8 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.panjia.contracts.dto.AttendanceDetailSyncDTO;
 import com.panjia.contracts.dto.AttendanceMetricsDTO;
 import com.panjia.contracts.dto.AttendanceSummarySyncDTO;
+import com.panjia.common.datascope.PanjiaDataScopeResult;
+import com.panjia.common.datascope.PanjiaDataScopeService;
 import com.panjia.contracts.port.PeopleAttendanceMetricsQueryPort;
 import com.panjia.people.domain.AttendanceDetail;
 import com.panjia.people.domain.AttendanceRecord;
@@ -28,6 +30,7 @@ import org.dromara.common.core.domain.PageResult;
 import org.dromara.common.core.exception.ServiceException;
 import org.dromara.common.core.utils.StringUtils;
 import org.dromara.common.mybatis.core.page.PageQuery;
+import org.dromara.common.satoken.utils.LoginHelper;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -71,6 +74,8 @@ public class AttendanceServiceImpl implements AttendanceService, PeopleAttendanc
     private final EmployeeMapper employeeMapper;
     private final DeptPort deptPort;
     private final AttendanceApprovalService approvalService;
+    /** 角色数据权限解析（完全按 sys_role.data_scope） */
+    private final PanjiaDataScopeService dataScopeService;
 
 
     // ==================== 管理端查询 ====================
@@ -92,16 +97,30 @@ public class AttendanceServiceImpl implements AttendanceService, PeopleAttendanc
             wrapper.in(AttendanceRecord::getEmployeeId, matchedIds);
         }
 
-        // 部门（含下级）
-        if (query.getDeptId() != null) {
-            List<Long> deptIds = deptPort.findDeptAndChildIds(query.getDeptId());
-            List<Long> employeeIds = employeeMapper.selectList(
-                    new LambdaQueryWrapper<Employee>().in(Employee::getDeptId, deptIds))
-                .stream().map(Employee::getEmployeeId).toList();
-            if (employeeIds.isEmpty()) {
+        // 数据权限完全按角色 sys_role.data_scope：全部→不限；部门范围→角色部门集合；仅本人→本人
+        PanjiaDataScopeResult scope = dataScopeService.resolve();
+        if (scope.isSelfOnly()) {
+            Long myEmployeeId = findEmployeeIdByUserId(LoginHelper.getUserId());
+            if (myEmployeeId == null) {
                 return PageResult.build(List.of(), 0L);
             }
-            wrapper.in(AttendanceRecord::getEmployeeId, employeeIds);
+            wrapper.eq(AttendanceRecord::getEmployeeId, myEmployeeId);
+        } else {
+            List<Long> deptIds = scope.isUnrestricted()
+                ? (query.getDeptId() == null ? null : deptPort.findDeptAndChildIds(query.getDeptId()))
+                : resolveScopeDeptIds(scope, query.getDeptId(), "考勤");
+            if (deptIds != null) {
+                if (deptIds.isEmpty()) {
+                    return PageResult.build(List.of(), 0L);
+                }
+                List<Long> employeeIds = employeeMapper.selectList(
+                        new LambdaQueryWrapper<Employee>().in(Employee::getDeptId, deptIds))
+                    .stream().map(Employee::getEmployeeId).toList();
+                if (employeeIds.isEmpty()) {
+                    return PageResult.build(List.of(), 0L);
+                }
+                wrapper.in(AttendanceRecord::getEmployeeId, employeeIds);
+            }
         }
 
         wrapper.orderByDesc(AttendanceRecord::getAttendMonth)
@@ -216,20 +235,41 @@ public class AttendanceServiceImpl implements AttendanceService, PeopleAttendanc
         attendanceMapper.deleteByIds(ids);
     }
 
-    // ==================== 本人查询（强制身份隔离） ====================
+    // ==================== 本人/权限范围查询 ====================
 
     @Override
     public PageResult<AttendanceVO> pageMy(Long loginUserId, AttendanceQuery query, PageQuery pageQuery) {
-        Long myEmployeeId = findEmployeeIdByUserId(loginUserId);
-        if (myEmployeeId == null) {
-            // 无员工档案的账号（如纯系统管理员）：空页
-            return PageResult.build(List.of(), 0L);
+        LambdaQueryWrapper<AttendanceRecord> wrapper = new LambdaQueryWrapper<>();
+        applyMonthRange(wrapper, query);
+
+        PanjiaDataScopeResult scope = dataScopeService.resolve();
+        if (scope.isSelfOnly()) {
+            // 仅本人：只读本人数据，忽略其它筛选条件
+            Long myEmployeeId = findEmployeeIdByUserId(loginUserId);
+            if (myEmployeeId == null) {
+                return PageResult.build(List.of(), 0L);
+            }
+            wrapper.eq(AttendanceRecord::getEmployeeId, myEmployeeId);
+        } else {
+            // 全量或部门范围：按数据权限过滤，支持门店/员工筛选
+            List<Long> deptIds = scope.isUnrestricted()
+                ? (query.getDeptId() == null ? null : deptPort.findDeptAndChildIds(query.getDeptId()))
+                : resolveScopeDeptIds(scope, query.getDeptId(), "考勤");
+            if (deptIds != null) {
+                if (deptIds.isEmpty()) {
+                    return PageResult.build(List.of(), 0L);
+                }
+                List<Long> employeeIds = employeeMapper.selectList(
+                        new LambdaQueryWrapper<Employee>().in(Employee::getDeptId, deptIds))
+                    .stream().map(Employee::getEmployeeId).toList();
+                if (employeeIds.isEmpty()) {
+                    return PageResult.build(List.of(), 0L);
+                }
+                wrapper.in(AttendanceRecord::getEmployeeId, employeeIds);
+            }
+            wrapper.eq(query.getEmployeeId() != null, AttendanceRecord::getEmployeeId, query.getEmployeeId());
         }
 
-        // 安全要点：只用月份区间条件，query 中的 employeeId/employeeName/employeeCode/deptId 一律不读
-        LambdaQueryWrapper<AttendanceRecord> wrapper = new LambdaQueryWrapper<AttendanceRecord>()
-            .eq(AttendanceRecord::getEmployeeId, myEmployeeId);
-        applyMonthRange(wrapper, query);
         wrapper.orderByDesc(AttendanceRecord::getAttendMonth)
             .orderByDesc(AttendanceRecord::getId);
 
@@ -254,12 +294,31 @@ public class AttendanceServiceImpl implements AttendanceService, PeopleAttendanc
     }
 
     @Override
-    public List<AttendanceDetailVO> listMyDetails(Long userId, String attendMonth) {
+    public List<AttendanceDetailVO> listMyDetails(Long userId, String attendMonth, Long employeeId) {
         Long myEmployeeId = findEmployeeIdByUserId(userId);
-        if (myEmployeeId == null) {
+        PanjiaDataScopeResult scope = dataScopeService.resolve();
+        if (scope.isSelfOnly()) {
+            if (myEmployeeId == null) {
+                return List.of();
+            }
+            return listDetails(myEmployeeId, attendMonth);
+        }
+        // 全量或部门范围：未指定员工时默认本人（避免越权展示全量明细）
+        Long targetEmployeeId = employeeId != null ? employeeId : myEmployeeId;
+        if (targetEmployeeId == null) {
             return List.of();
         }
-        return listDetails(myEmployeeId, attendMonth);
+        if (!scope.isUnrestricted()) {
+            List<Long> deptIds = resolveScopeDeptIds(scope, null, "考勤明细");
+            boolean inScope = !deptIds.isEmpty() && employeeMapper.selectCount(
+                new LambdaQueryWrapper<Employee>()
+                    .eq(Employee::getEmployeeId, targetEmployeeId)
+                    .in(Employee::getDeptId, deptIds)) > 0;
+            if (!inScope) {
+                return List.of();
+            }
+        }
+        return listDetails(targetEmployeeId, attendMonth);
     }
 
     @Override
@@ -522,6 +581,19 @@ public class AttendanceServiceImpl implements AttendanceService, PeopleAttendanc
     /**
      * 按系统用户 ID 定位员工 ID（员工-账户关联）。
      */
+    /**
+     * 按角色数据权限解析考勤查询的部门范围：指定部门时校验越权，否则返回角色允许的部门集合。
+     */
+    private List<Long> resolveScopeDeptIds(PanjiaDataScopeResult scope, Long requestedDeptId, String bizLabel) {
+        if (requestedDeptId != null) {
+            if (!scope.getDeptIds().contains(requestedDeptId)) {
+                throw new ServiceException("无权访问该部门" + bizLabel + "数据");
+            }
+            return deptPort.findDeptAndChildIds(requestedDeptId);
+        }
+        return scope.allowedDeptIdList();
+    }
+
     private Long findEmployeeIdByUserId(Long loginUserId) {
         if (loginUserId == null) {
             return null;

@@ -1,6 +1,7 @@
 package com.panjia.performance.controller;
 
 import cn.dev33.satoken.annotation.SaCheckPermission;
+import cn.dev33.satoken.stp.StpUtil;
 import com.panjia.contracts.dto.EmployeeMainDataDTO;
 import com.panjia.performance.domain.bo.ContractVoidBo;
 import com.panjia.performance.domain.bo.ManualOffsetBo;
@@ -20,6 +21,7 @@ import com.panjia.performance.domain.vo.PerformanceManageVo;
 import com.panjia.performance.domain.vo.PerformanceManagePageVo;
 import com.panjia.performance.domain.vo.PerformanceRankVo;
 import com.panjia.performance.domain.vo.PerformanceSearchDetailVo;
+import com.panjia.performance.domain.vo.PerformanceSummaryTotalVo;
 import com.panjia.performance.domain.vo.PerformanceSummaryVo;
 import com.panjia.performance.service.IPerformanceAdjustService;
 import com.panjia.performance.service.PerformanceFactVoidService;
@@ -83,6 +85,10 @@ public class PerformanceFactController extends BaseController {
     @SaCheckPermission("perf:fact:list")
     @GetMapping("/manage/contract/details")
     public R<List<PerformanceManageVo>> manageContractDetails(PerformanceManageContractDetailBo query) {
+        // 实收(PERF_REAL)明细仅对有实收调整按钮权限的角色开放，避免无该权限者绕过前端直接拉取
+        if ("PERF_REAL".equals(query.getFactType()) && !StpUtil.hasPermission("perf:received:adjust:add")) {
+            return R.ok(List.of());
+        }
         return R.ok(queryService.listManageDetailsByContractNos(query));
     }
 
@@ -170,7 +176,7 @@ public class PerformanceFactController extends BaseController {
     @SaCheckPermission("perf:fact:list")
     @GetMapping("/search/details")
     public R<List<PerformanceSearchDetailVo>> searchDetails(@Validated PerformanceSearchDetailBo query) {
-        return R.ok(queryService.searchDetails(query.getBizNo()));
+        return R.ok(queryService.searchDetails(query.getBizNo(), query.getPeriod()));
     }
 
     /**
@@ -182,6 +188,15 @@ public class PerformanceFactController extends BaseController {
     @GetMapping("/summary")
     public R<PageResult<PerformanceSummaryVo>> summary(PerformanceSummaryBo query, PageQuery pageQuery) {
         return R.ok(queryService.pageSummary(query, pageQuery));
+    }
+
+    /**
+     * 业绩汇总合计（与 /summary 同数据权限与筛选条件，跨全部行合计）。
+     */
+    @SaCheckPermission("perf:summary:list")
+    @GetMapping("/summary/totals")
+    public R<PerformanceSummaryTotalVo> summaryTotals(PerformanceSummaryBo query) {
+        return R.ok(queryService.summaryTotals(query));
     }
 
     /**

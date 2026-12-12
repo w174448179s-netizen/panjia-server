@@ -1,6 +1,7 @@
 package com.panjia.commission.controller;
 
 import cn.dev33.satoken.annotation.SaCheckPermission;
+import cn.dev33.satoken.stp.StpUtil;
 import com.panjia.commission.domain.CommissionApplication;
 import com.panjia.commission.domain.bo.CommissionApplyCreateBo;
 import com.panjia.commission.domain.bo.CommissionApplyBo;
@@ -88,7 +89,25 @@ public class CommissionApplyController extends BaseController {
     @GetMapping("/available-contracts")
     public R<PageResult<com.panjia.commission.domain.vo.CommissionContractVo>> availableContracts(CommissionApplyBo query,
                                                                                                   PageQuery pageQuery) {
-        return R.ok(applicationService.listAvailableContracts(query, pageQuery));
+        PageResult<com.panjia.commission.domain.vo.CommissionContractVo> result =
+            applicationService.listAvailableContracts(query, pageQuery);
+        // 无实收调整按钮权限时不下发任何实收相关字段，避免绕过前端直接拿到实收数据
+        if (!StpUtil.hasPermission("perf:received:adjust:add")) {
+            result.getRows().forEach(row -> {
+                row.setReceivedAmount(null);
+                row.setReceivedPositiveAmount(null);
+                row.setReceivedNegativeAmount(null);
+                row.setReceivedNetAmount(null);
+                row.setOriginalReceivedAmount(null);
+                row.setReceivedAmountAdjusted(null);
+                row.setReceivedWindowStart(null);
+                row.setReceivedWindowEnd(null);
+                row.setReceivedDirection(null);
+                row.setReceivedExcludePeriods(null);
+                row.setReceivedStatus(null);
+            });
+        }
+        return R.ok(result);
     }
 
     /**

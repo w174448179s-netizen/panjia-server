@@ -1,8 +1,11 @@
 package com.panjia.commission.adapter;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.panjia.commission.domain.ApplicationStatus;
+import com.panjia.commission.domain.CommissionApplication;
 import com.panjia.commission.domain.CommissionItem;
 import com.panjia.commission.domain.ItemStatus;
+import com.panjia.commission.mapper.CommissionApplicationMapper;
 import com.panjia.commission.mapper.CommissionItemMapper;
 import com.panjia.contracts.dto.CommissionItemDTO;
 import com.panjia.contracts.dto.PerformanceFactSummaryDTO;
@@ -44,6 +47,7 @@ public class CommissionQueryAdapter implements CommissionQueryPort {
     private static final String FACT_TYPE_REAL = "PERF_REAL";
 
     private final CommissionItemMapper itemMapper;
+    private final CommissionApplicationMapper applicationMapper;
     private final CommissionPerformanceQueryPort performanceQueryPort;
     private final com.panjia.contracts.port.EmployeeMainDataQueryPort employeeMainDataQueryPort;
 
@@ -127,6 +131,17 @@ public class CommissionQueryAdapter implements CommissionQueryPort {
             result.add(fromFact(e));
         }
         return result;
+    }
+
+    @Override
+    public boolean isContractCommissionApproved(String contractNo) {
+        if (contractNo == null || contractNo.isBlank()) {
+            return false;
+        }
+        Long count = applicationMapper.selectCount(new LambdaQueryWrapper<CommissionApplication>()
+            .eq(CommissionApplication::getContractNo, contractNo.trim())
+            .in(CommissionApplication::getStatus, ApplicationStatus.APPROVED, ApplicationStatus.LOCKED));
+        return count != null && count > 0;
     }
 
     @Override

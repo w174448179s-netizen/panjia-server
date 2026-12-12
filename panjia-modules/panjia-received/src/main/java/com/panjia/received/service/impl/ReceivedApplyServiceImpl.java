@@ -77,7 +77,7 @@ public class ReceivedApplyServiceImpl implements IReceivedApplyService, Received
     private static final String CONFIG_SKIP_FINANCE = "panjia.flow.skip_finance";
 
     /** 以订单号为业务键的业务类型；其余以合同号为准（与前端 resolveBizNo、SQL 聚合口径一致） */
-    private static final Set<String> BIZ_TYPE_ORDER_FIRST = Set.of("一手房", "房产金融", "家装荐客");
+    private static final Set<String> BIZ_TYPE_ORDER_FIRST = Set.of("一手房", "房产金融", "家装荐客", "金融");
     /** 导入问题类型：实收转人工审批（回写导入批次问题清单，非阻塞） */
     private static final String ISSUE_TYPE_MANUAL_APPROVAL = "RECEIVED_MANUAL_APPROVAL";
     /** 问题清单类型：实收到账无新签，明细已入库、未建单（与 ImportIssueType.RECEIVED_NO_EXPECT_PENDING 同码） */
@@ -350,6 +350,219 @@ public class ReceivedApplyServiceImpl implements IReceivedApplyService, Received
         apply.setExpectedAmount(expectedAmount);
         apply.setDeptId(uniqueDeptId);
         return apply;
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public int createFromLfStatement(List<com.panjia.received.domain.bo.LfStatementReceivedBo> items, Long operatorId) {
+        if (items == null || items.isEmpty()) {
+            return 0;
+        }
+        if (operatorId == null) {
+            try {
+                operatorId = LoginHelper.getUserId();
+            } catch (Exception ignored) {
+            }
+        }
+        if (operatorId == null) {
+            operatorId = 1L;
+        }
+        int handled = 0;
+        for (com.panjia.received.domain.bo.LfStatementReceivedBo bo : items) {
+            if (bo == null || StringUtils.isBlank(bo.getContractNo()) || StringUtils.isBlank(bo.getPeriod())
+                || bo.getRoles() == null || bo.getRoles().isEmpty()) {
+                continue;
+            }
+            String orderNo = StringUtils.isNotBlank(bo.getOrderNo()) ? bo.getOrderNo() : bo.getContractNo();
+            com.panjia.received.domain.ReceivedContract contract = contractMapper.selectOne(
+                new LambdaQueryWrapper<com.panjia.received.domain.ReceivedContract>()
+                    .eq(com.panjia.received.domain.ReceivedContract::getOrderNo, orderNo)
+                    .eq(com.panjia.received.domain.ReceivedContract::getPeriod, bo.getPeriod())
+                    .eq(com.panjia.received.domain.ReceivedContract::getSourceType, "LF_STATEMENT")
+                    .last("LIMIT 1"));
+            if (contract == null) {
+                contract = new com.panjia.received.domain.ReceivedContract();
+                contract.setOrderNo(orderNo);
+                contract.setContractNo(bo.getContractNo());
+                contract.setBizType("去化模式");
+                contract.setPeriod(bo.getPeriod());
+                contract.setBusinessDate(bo.getBusinessDate());
+                contract.setSourceType("LF_STATEMENT");
+                contract.setDeptId(bo.getStoreDeptId());
+                contract.setPropertyAddress(bo.getPropertyAddress());
+                contract.setContractAmount(bo.getContractAmount());
+                contract.setPeriodTotalReceived(BigDecimal.ZERO);
+                contract.setItemCount(0);
+                contract.setCreateTime(LocalDateTime.now());
+                contract.setUpdateTime(LocalDateTime.now());
+                contractMapper.insert(contract);
+            } else {
+                contract.setContractNo(bo.getContractNo());
+                contract.setDeptId(bo.getStoreDeptId());
+                contract.setPropertyAddress(bo.getPropertyAddress());
+                contract.setContractAmount(bo.getContractAmount());
+                contract.setUpdateTime(LocalDateTime.now());
+                contractMapper.updateById(contract);
+            }
+
+            List<Long> detailIds = new ArrayList<>();
+            for (com.panjia.received.domain.bo.LfStatementReceivedBo.RoleItem role : bo.getRoles()) {
+                if (role == null || role.getAmount() == null || role.getAmount().compareTo(BigDecimal.ZERO) == 0) {
+                    continue;
+                }
+                String roleKey = role.getEmployeeId() != null
+                    ? String.valueOf(role.getEmployeeId())
+                    : StringUtils.defaultString(role.getRoleName());
+                String sourceKey = "LF:" + bo.getContractNo() + ":" + roleKey + ":" + bo.getPeriod();
+                com.panjia.received.domain.ReceivedDetail detail = detailMapper.selectOne(
+                    new LambdaQueryWrapper<com.panjia.received.domain.ReceivedDetail>()
+                        .eq(com.panjia.received.domain.ReceivedDetail::getSourceKey, sourceKey)
+                        .eq(com.panjia.received.domain.ReceivedDetail::getDetailStatus, "ACTIVE")
+                        .last("LIMIT 1"));
+                if (detail != null) {
+                    ReceivedApply bound = detail.getReceivedApplyId() == null ? null : applyMapper.selectById(detail.getReceivedApplyId());
+                    boolean approved = bound != null && bound.getStatus() == ReceivedApplyStatus.APPROVED;
+                    detail.setEmployeeId(role.getEmployeeId());
+                    detail.setEmployeeExternalCode(role.getEmployeeExternalCode());
+                    detail.setDeptId(role.getDeptId() != null ? role.getDeptId() : bo.getStoreDeptId());
+                    detail.setRoleType(role.getRoleType());
+                    detail.setRoleName(role.getRoleName());
+                    detail.setShareRatio(role.getShareRatio());
+                    if (!approved) {
+                        detail.setPerformanceAmount(role.getAmount());
+                    }
+                    detail.setUpdateTime(LocalDateTime.now());
+                    detailMapper.updateById(detail);
+                    detailIds.add(detail.getId());
+                } else {
+                    long sameAmount = detailMapper.countSameAmount(bo.getContractNo(), orderNo, bo.getPeriod(),
+                        role.getEmployeeId(), role.getEmployeeExternalCode(), role.getAmount());
+                    if (sameAmount > 0) {
+                        log.debug("[理房通去化] 已存在同合同同员工同期间同金额实收，跳过补录：contractNo={}, period={}, employeeId={}, amount={}",
+                            bo.getContractNo(), bo.getPeriod(), role.getEmployeeId(), role.getAmount());
+                        continue;
+                    }
+                    detail = new com.panjia.received.domain.ReceivedDetail();
+                    detail.setContractId(contract.getId());
+                    detail.setEmployeeId(role.getEmployeeId());
+                    detail.setEmployeeExternalCode(role.getEmployeeExternalCode());
+                    detail.setDeptId(role.getDeptId() != null ? role.getDeptId() : bo.getStoreDeptId());
+                    detail.setRoleType(role.getRoleType());
+                    detail.setRoleName(role.getRoleName());
+                    detail.setShareRatio(role.getShareRatio());
+                    detail.setPerformanceAmount(role.getAmount());
+                    detail.setPeriod(bo.getPeriod());
+                    if (StringUtils.isNotBlank(bo.getPeriod()) && bo.getPeriod().length() >= 7) {
+                        detail.setEffectiveDate(java.time.LocalDate.parse(bo.getPeriod() + "-01"));
+                    }
+                    detail.setSourceKey(sourceKey);
+                    detail.setDetailStatus("ACTIVE");
+                    detail.setOperatorId(operatorId);
+                    detail.setCreateTime(LocalDateTime.now());
+                    detail.setUpdateTime(LocalDateTime.now());
+                    detailMapper.insert(detail);
+                    detailIds.add(detail.getId());
+                }
+            }
+            if (detailIds.isEmpty()) {
+                continue;
+            }
+
+            // 合同合计按 ACTIVE 明细重算
+            List<com.panjia.received.domain.ReceivedDetail> activeDetails = detailMapper.selectList(
+                new LambdaQueryWrapper<com.panjia.received.domain.ReceivedDetail>()
+                    .eq(com.panjia.received.domain.ReceivedDetail::getContractId, contract.getId())
+                    .eq(com.panjia.received.domain.ReceivedDetail::getDetailStatus, "ACTIVE"));
+            BigDecimal contractTotal = activeDetails.stream()
+                .map(com.panjia.received.domain.ReceivedDetail::getPerformanceAmount)
+                .filter(java.util.Objects::nonNull)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+            BigDecimal periodTotal = activeDetails.stream()
+                .filter(d -> bo.getPeriod().equals(d.getPeriod()))
+                .map(com.panjia.received.domain.ReceivedDetail::getPerformanceAmount)
+                .filter(java.util.Objects::nonNull)
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+            contract.setPeriodTotalReceived(contractTotal);
+            contract.setItemCount(activeDetails.size());
+            contract.setUpdateTime(LocalDateTime.now());
+            contractMapper.updateById(contract);
+
+            // 全周期：累计新签应收 vs 累计实收，按角色人比较
+            Map<Long, BigDecimal> expectedByEmployee = new HashMap<>();
+            List<PerformanceFact> expects = factMapper.selectList(
+                new LambdaQueryWrapper<PerformanceFact>()
+                    .eq(PerformanceFact::getFactType, FACT_TYPE_EXPECT)
+                    .eq(PerformanceFact::getFactStatus, "ACTIVE")
+                    .eq(PerformanceFact::getBizType, "去化模式")
+                    .and(w -> w.eq(PerformanceFact::getContractNo, bo.getContractNo())
+                        .or().eq(PerformanceFact::getOrderNo, bo.getContractNo())));
+            for (PerformanceFact fact : expects) {
+                if (fact.getEmployeeId() == null || fact.getPerformanceAmount() == null) {
+                    continue;
+                }
+                expectedByEmployee.merge(fact.getEmployeeId(), fact.getPerformanceAmount(), BigDecimal::add);
+            }
+            Map<Long, BigDecimal> receivedByEmployee = new HashMap<>();
+            for (Map<String, Object> row : detailMapper.selectActiveByContractGroupEmployee(bo.getContractNo())) {
+                Object emp = row.get("employeeId");
+                Object amt = row.get("amount");
+                if (emp != null) {
+                    receivedByEmployee.put(((Number) emp).longValue(),
+                        amt == null ? BigDecimal.ZERO : new BigDecimal(amt.toString()));
+                }
+            }
+            boolean autoApprove = !expectedByEmployee.isEmpty();
+            for (Map.Entry<Long, BigDecimal> entry : expectedByEmployee.entrySet()) {
+                BigDecimal received = receivedByEmployee.getOrDefault(entry.getKey(), BigDecimal.ZERO);
+                if (received.compareTo(entry.getValue()) < 0) {
+                    autoApprove = false;
+                    break;
+                }
+            }
+            BigDecimal expectedTotal = expectedByEmployee.values().stream()
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+
+            List<ReceivedApply> applies = applyMapper.selectList(new LambdaQueryWrapper<ReceivedApply>()
+                .eq(ReceivedApply::getPeriod, bo.getPeriod())
+                .eq(ReceivedApply::getOrderNo, orderNo)
+                .in(ReceivedApply::getStatus, ReceivedApplyStatus.SUBMITTED, ReceivedApplyStatus.APPROVED)
+                .orderByDesc(ReceivedApply::getId));
+            ReceivedApply apply = applies.isEmpty() ? null : applies.get(0);
+            if (apply != null && apply.getStatus() == ReceivedApplyStatus.APPROVED) {
+                bindFacts(detailIds, apply.getId());
+                handled++;
+                continue;
+            }
+            if (apply == null) {
+                apply = newApplyFromContract(bo.getPeriod(), contract, null, operatorId,
+                    detailIds.size(), periodTotal, expectedTotal, bo.getStoreDeptId());
+                if (autoApprove) {
+                    apply.setStatus(ReceivedApplyStatus.APPROVED);
+                    apply.setApproverId(operatorId);
+                    apply.setApproveTime(LocalDateTime.now());
+                    apply.setCurrentNode(null);
+                    insertApply(apply);
+                    bindFacts(detailIds, apply.getId());
+                    log.info("[实收审批] 理房通去化实收全周期达标直建：applyNo={}, contractNo={}, period={}, received={}, expect={}",
+                        apply.getApplyNo(), bo.getContractNo(), bo.getPeriod(), periodTotal, expectedTotal);
+                } else {
+                    insertApply(apply);
+                    bindFacts(detailIds, apply.getId());
+                    startWorkflow(apply, operatorId, Set.of());
+                    log.info("[实收审批] 理房通去化实收提交人工：applyNo={}, contractNo={}, period={}, received={}, expect={}",
+                        apply.getApplyNo(), bo.getContractNo(), bo.getPeriod(), periodTotal, expectedTotal);
+                }
+            } else {
+                apply.setItemCount(detailIds.size());
+                apply.setReceivedAmount(periodTotal);
+                apply.setExpectedAmount(expectedTotal);
+                apply.setDeptId(bo.getStoreDeptId());
+                applyMapper.updateById(apply);
+                bindFacts(detailIds, apply.getId());
+            }
+            handled++;
+        }
+        return handled;
     }
 
     @Override
@@ -799,29 +1012,24 @@ public class ReceivedApplyServiceImpl implements IReceivedApplyService, Received
                     existing = null;
                 }
                 if (existing != null) {
-                    // DRAFT/SUBMITTED：整单从严，新事实并入人工审批流程
+                    // 审批中：后导文件已覆盖旧明细（旧行置 SUPERSEDED），此处必须按最新 ACTIVE 明细
+                    // 重算单据金额/条数，不能累加本次到账——否则同一订单重导会重复计账（2026-12-09）
                     bindFacts(factIds, existing.getId());
-                    existing.setItemCount((existing.getItemCount() == null ? 0 : existing.getItemCount())
-                        + rows.size());
-                    existing.setReceivedAmount(
-                        (existing.getReceivedAmount() == null ? BigDecimal.ZERO : existing.getReceivedAmount())
-                            .add(realSum));
-                    existing.setExpectedAmount(expectedAmount);
                     if (existing.getDeptId() == null) {
                         existing.setDeptId(uniqueDeptId);
                     }
                     if (StringUtils.isBlank(existing.getBizType()) && contract != null) {
                         existing.setBizType(contract.getBizType());
                     }
-                    applyMapper.updateById(existing);
-                    log.info("[实收审批] 贝壳实收事实合并入既有审批单：applyId={}, orderNo={}",
-                        existing.getId(), orderNo);
+                    refreshTotals(existing);
+                    log.info("[实收审批] 贝壳实收事实按最新明细重算既有审批单：applyId={}, orderNo={}, received={}",
+                        existing.getId(), orderNo, existing.getReceivedAmount());
                     if (existing.getStatus() == ReceivedApplyStatus.SUBMITTED) {
-                        // 在审单并入本次到账：批次问题清单体现该订单仍卡在人工审批中
+                        // 在审单重算后仍卡人工审批：批次问题清单体现该订单最新到账与新签口径
                         importBatchWritePort.recordBatchIssue(batchId, ISSUE_TYPE_MANUAL_APPROVAL,
-                            "订单 " + orderNo + "，本次到账 " + amtText(realSum) + " 元已并入审批中的实收单 "
-                                + existing.getApplyNo() + "（累计到账 " + amtText(existing.getReceivedAmount())
-                                + " 元 / 新签 " + amtText(expectedAmount) + " 元），待人工审批");
+                            "订单 " + orderNo + "，已按本次导入覆盖并重算审批中的实收单 "
+                                + existing.getApplyNo() + "（到账 " + amtText(existing.getReceivedAmount())
+                                + " 元 / 新签 " + amtText(existing.getExpectedAmount()) + " 元），待人工审批");
                     }
                     continue;
                 }
@@ -1745,9 +1953,9 @@ public class ReceivedApplyServiceImpl implements IReceivedApplyService, Received
      * 按「当月优先」口径取该 bizKey 对应的 ACTIVE PERF_EXPECT 新签事实（金额合计/人数校验共用唯一取数入口）。
      * <p>匹配口径（2026-10-11 双侧闸门定稿）：
      * <ul>
-     *   <li>合同号+订单号齐全：双键精确；未命中时经 {@link #canDegradeExpectToReceived}
-     *       双侧闸门（新签事实/实收合同全局订单都唯一）才退化按合同号汇总——兼容贝壳新签
-     *       orderNo 误填成合同号；同合同多订单双键不中返回空（走人工，宁可不自动通过也不串单）；</li>
+     *   <li>合同号+订单号齐全：订单号精确，新签合同号相同或为空；未命中时经
+     *       {@link #canDegradeExpectToReceived} 双侧闸门（新签事实/实收合同全局订单都唯一）
+     *       才退化按合同号汇总——兼容贝壳新签 orderNo 误填成合同号；</li>
      *   <li>订单号为空（历史单据）：退化旧口径 contract_no/order_no 双键 OR；</li>
      *   <li>合同号为空：按订单号。</li>
      * </ul>
@@ -1766,8 +1974,10 @@ public class ReceivedApplyServiceImpl implements IReceivedApplyService, Received
                 new LambdaQueryWrapper<PerformanceFact>()
                     .eq(PerformanceFact::getFactType, FACT_TYPE_EXPECT)
                     .eq(PerformanceFact::getFactStatus, com.panjia.performance.domain.FactStatus.ACTIVE)
-                    .eq(PerformanceFact::getContractNo, contractNo)
-                    .eq(PerformanceFact::getOrderNo, orderNo));
+                    .eq(PerformanceFact::getOrderNo, orderNo)
+                    // 订单号精确匹配时，新签未维护合同号不影响关联；其他非空合同号仍排除
+                    .and(w -> w.eq(PerformanceFact::getContractNo, contractNo)
+                        .or().apply("NULLIF(BTRIM(contract_no), '') IS NULL")));
             if (!precise.isEmpty()) {
                 return precise;
             }
@@ -1884,7 +2094,7 @@ public class ReceivedApplyServiceImpl implements IReceivedApplyService, Received
         BigDecimal sum = BigDecimal.ZERO;
         if (!keys.isEmpty() && StringUtils.isNotBlank(apply.getPeriod())) {
             for (com.panjia.contracts.dto.PerformanceContractSummaryDTO s
-                : realFactMapper.selectDirectionalPeriodSummaries(keys, keys)) {
+                : realFactMapper.selectDirectionalPeriodSummaries(keys, keys, null, null)) {
                 String p = StringUtils.trimToNull(s.getPeriod());
                 if (p == null || p.compareTo(apply.getPeriod()) > 0) {
                     continue;
@@ -2582,8 +2792,9 @@ public class ReceivedApplyServiceImpl implements IReceivedApplyService, Received
 
     @Override
     public PageResult<ReceivedApply> list(ReceivedApplyBo query, PageQuery pageQuery) {
-        // §3.6 数据权限：所有登录用户仅本部门（含下级）审批单（统一走 DeptScopeUtils，超管不限）
-        Long effectiveDeptId = DeptScopeUtils.enforceSelfDeptScope(query == null ? null : query.getDeptId(), deptService::selectDeptAndChildById, "实收审批");
+        // §3.6 数据权限：按角色数据权限；未选门店=范围内全部门店合并，选了门店=该门店及下级
+        List<Long> effectiveDeptIds = DeptScopeUtils.resolveQueryDeptIds(
+            query == null ? null : query.getDeptId(), deptService::selectDeptAndChildById, "实收审批");
         // 去草稿（2026-10-29）后无新签的到账不建单：由「未绑定审批单的 ACTIVE 明细」聚合出
         // 「待匹配新签」展示行（pendingMatch=true、status 为空、expectedAmount=0）。
         // 状态筛选 PENDING 时只返回这些展示行；筛其他状态时不返回（避免干扰审批口径）。
@@ -2593,16 +2804,16 @@ public class ReceivedApplyServiceImpl implements IReceivedApplyService, Received
             && !"REFUND".equalsIgnoreCase(StringUtils.trimToEmpty(query.getRefundFilter()));
         List<ReceivedApply> pendingRows = pendingAllowed && query.getBatchId() == null
             && (pendingOnly || StringUtils.isBlank(query.getStatus()))
-            ? buildPendingRows(query, effectiveDeptId) : new ArrayList<>();
+            ? buildPendingRows(query, effectiveDeptIds) : new ArrayList<>();
         if (pendingOnly) {
             return pageRows(pendingRows, pageQuery, summaryOf(pendingRows));
         }
         // 分页查询：三个业绩列表统一排序（签约/认购时间倒序 → 业务键次序 → id 倒序兜底），
         // 业务键口径：一手房/房产金融/家装荐客订单号优先，其余合同号优先（与列表聚合口径一致）；
         // 不再按建单时间排（批量导入时建单时间集中且与业务发生顺序无关）
-        QueryWrapper<ReceivedApply> wrapper = buildListCondition(query, effectiveDeptId);
+        QueryWrapper<ReceivedApply> wrapper = buildListCondition(query, effectiveDeptIds);
         wrapper.orderByDesc("business_date")
-            .last(", CASE WHEN biz_type IN ('一手房','房产金融','家装荐客') THEN COALESCE(NULLIF(order_no,''), NULLIF(contract_no,'')) ELSE COALESCE(NULLIF(contract_no,''), NULLIF(order_no,'')) END, id DESC");
+            .last(", CASE WHEN biz_type IN ('一手房','房产金融','家装荐客','金融') THEN COALESCE(NULLIF(order_no,''), NULLIF(contract_no,'')) ELSE COALESCE(NULLIF(contract_no,''), NULLIF(order_no,'')) END, id DESC");
         // 未选期间：同一合同/订单的 8、9 月单据合并为一行（详情按期间展开）；
         // 选定期：保持单据维度，退单月展示 TD 冲减单
         if (StringUtils.isBlank(query.getPeriod())) {
@@ -2629,7 +2840,7 @@ public class ReceivedApplyServiceImpl implements IReceivedApplyService, Received
         // 汇总与列表行口径：与列表完全同条件（不含排序）一次聚合，随 summary 返回；
         // 未按员工筛选时为单据级（合同/订单）合计，按员工筛选时改为该员工自己的明细合计与应收份额
         // （单据级金额含同合同其他角色人金额，员工筛选时必须只统计该员工自己的部分）
-        QueryWrapper<ReceivedApply> sumWrapper = buildListCondition(query, effectiveDeptId);
+        QueryWrapper<ReceivedApply> sumWrapper = buildListCondition(query, effectiveDeptIds);
         BigDecimal totalReceivedAmount = BigDecimal.ZERO;
         BigDecimal totalExpectedAmount = BigDecimal.ZERO;
         BigDecimal totalExpectedConvertedAmount = BigDecimal.ZERO;
@@ -2672,7 +2883,7 @@ public class ReceivedApplyServiceImpl implements IReceivedApplyService, Received
             }
             // 折算后合计：新签业绩（应收）按业务类型分组金额 × 类型系数累加，汇总条与实收合计并排展示
             // （实收不做折算；应收口径与列表行 / 详情「应收合计·折算后」一致）
-            QueryWrapper<ReceivedApply> bizWrapper = buildListCondition(query, effectiveDeptId);
+            QueryWrapper<ReceivedApply> bizWrapper = buildListCondition(query, effectiveDeptIds);
             bizWrapper.select("biz_type", "COALESCE(SUM(expected_amount), 0) AS total_expected_amount");
             bizWrapper.groupBy("biz_type");
             List<Map<String, Object>> bizRows = applyMapper.selectMaps(bizWrapper);
@@ -2835,8 +3046,8 @@ public class ReceivedApplyServiceImpl implements IReceivedApplyService, Received
      * {@code pendingMatch=true}、{@code id/applyNo/status} 为空（不落库、不可审批）、
      * {@code expectedAmount=0}（新签为空即补录条件），其余取实收合同快照。
      */
-    private List<ReceivedApply> buildPendingRows(ReceivedApplyBo query, Long effectiveDeptId) {
-        List<Map<String, Object>> groups = detailMapper.selectPendingGroups(query.getPeriod(), effectiveDeptId,
+    private List<ReceivedApply> buildPendingRows(ReceivedApplyBo query, List<Long> deptIds) {
+        List<Map<String, Object>> groups = detailMapper.selectPendingGroups(query.getPeriod(), deptIds,
             query.getKeyword(), query.getBizType(), query.getEmployeeId());
         if (groups == null || groups.isEmpty()) {
             return new ArrayList<>();
@@ -3101,7 +3312,7 @@ public class ReceivedApplyServiceImpl implements IReceivedApplyService, Received
      * 只存 employee_external_code，故须按外部工号关联 pj_people_employee 取 dept_id
      * （兼容后续 employee_id 回填：优先 ID 直连，为空时按工号匹配）。
      */
-    private QueryWrapper<ReceivedApply> buildListCondition(ReceivedApplyBo query, Long effectiveDeptId) {
+    private QueryWrapper<ReceivedApply> buildListCondition(ReceivedApplyBo query, List<Long> deptIds) {
         QueryWrapper<ReceivedApply> wrapper = new QueryWrapper<>();
         wrapper.eq(StringUtils.isNotBlank(query.getPeriod()), "period", query.getPeriod())
             .eq(query.getBatchId() != null, "batch_id", query.getBatchId())
@@ -3115,10 +3326,18 @@ public class ReceivedApplyServiceImpl implements IReceivedApplyService, Received
                 .or().like("property_address", query.getKeyword()));
         // 审批节点数据隔离：审批中单据只允许本人角色对应节点可见
         applyApprovalNodeScope(wrapper);
-        if (effectiveDeptId != null) {
+        if (deptIds != null) {
             // 无员工归属的单据（贝壳实收空角色行按合同级入库，明细 employee_id/工号均为空）：
             // 按员工部门永远命中不了，会被部门筛选永久隐藏（待办能看到、驳回后列表找不到）。
-            // 故对「全部 ACTIVE 明细都无员工」的单据不受部门过滤，其余仍严格按部门子树隔离。
+            // 故对「全部 ACTIVE 明细都无员工」的单据不受部门过滤，其余仍严格按数据权限部门集合隔离。
+            List<Long> ids = deptIds.isEmpty() ? List.of(-1L) : deptIds;
+            StringBuilder ph = new StringBuilder();
+            for (int i = 0; i < ids.size(); i++) {
+                if (i > 0) {
+                    ph.append(',');
+                }
+                ph.append('{').append(i).append('}');
+            }
             wrapper.apply(
                 "(EXISTS (SELECT 1 FROM pj_received_detail rd"
                     + " JOIN pj_people_employee e ON (e.employee_id = rd.employee_id"
@@ -3126,15 +3345,13 @@ public class ReceivedApplyServiceImpl implements IReceivedApplyService, Received
                     + "       AND e.employee_code = rd.employee_external_code))"
                     + " WHERE rd.received_apply_id = pj_perf_received_apply.id"
                     + " AND rd.detail_status = 'ACTIVE'"
-                    + " AND (e.dept_id = {0}"
-                    + " OR e.dept_id IN (SELECT sd.dept_id FROM sys_dept sd"
-                    + " WHERE sd.ancestors LIKE CONCAT('%', {0}, '%'))))"
+                    + " AND e.dept_id IN (" + ph + "))"
                     + " OR NOT EXISTS (SELECT 1 FROM pj_received_detail rd0"
                     + " WHERE rd0.received_apply_id = pj_perf_received_apply.id"
                     + " AND rd0.detail_status = 'ACTIVE'"
                     + " AND (rd0.employee_id IS NOT NULL"
                     + "   OR COALESCE(rd0.employee_external_code, '') <> '')))",
-                effectiveDeptId);
+                ids.toArray());
         }
         // 员工筛选：通过实收明细关联员工（口径同上）
         if (query.getEmployeeId() != null) {

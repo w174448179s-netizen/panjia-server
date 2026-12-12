@@ -4,6 +4,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.panjia.payroll.domain.ConversionRule;
 import com.panjia.payroll.domain.PolicyRule;
 import com.panjia.payroll.domain.PerfScheme;
@@ -16,6 +17,7 @@ import com.panjia.payroll.mapper.RankRuleMapper;
 import com.panjia.payroll.mapper.RuleSnapshotMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.dromara.common.core.exception.ServiceException;
 import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
@@ -98,14 +100,64 @@ public class RuleService {
     }
 
     public void savePolicyRule(PolicyRule rule) {
+        boolean deptPolicy = "DEPT".equals(rule.getScopeType());
         if (rule.getEffectiveFrom() == null) {
-            rule.setEffectiveFrom(LocalDate.now());
+            rule.setEffectiveFrom(deptPolicy ? YearMonth.now().atDay(1) : LocalDate.now());
         }
         if (rule.getId() == null) {
             policyRuleMapper.insert(rule);
-        } else {
-            policyRuleMapper.updateById(rule);
+            return;
         }
+        if (!deptPolicy) {
+            policyRuleMapper.updateById(rule);
+            return;
+        }
+
+        // 门店社保、商业保险标准按版本调整；允许选择历史生效日，旧版本仍保留供更早月份使用。
+        PolicyRule current = policyRuleMapper.selectById(rule.getId());
+        if (current == null) {
+            throw new ServiceException("门店配置不存在，请刷新后重试");
+        }
+        boolean sameBaseSocial = current.getBaseSocial() == null
+            ? rule.getBaseSocial() == null
+            : rule.getBaseSocial() != null && current.getBaseSocial().compareTo(rule.getBaseSocial()) == 0;
+        if (sameBaseSocial
+            && java.util.Objects.equals(current.getScopeKey(), rule.getScopeKey())
+            && java.util.Objects.equals(current.getRuleContent(), rule.getRuleContent())
+            && java.util.Objects.equals(current.getEffectiveFrom(), rule.getEffectiveFrom())) {
+            return;
+        }
+        // 同一生效日就地更新该版本，不再追加同日记录；只有选择新生效日才新增版本
+        PolicyRule sameDate = policyRuleMapper.selectOne(Wrappers.<PolicyRule>lambdaQuery()
+            .eq(PolicyRule::getScopeType, "DEPT")
+            .eq(PolicyRule::getScopeKey, rule.getScopeKey())
+            .eq(PolicyRule::getEffectiveFrom, rule.getEffectiveFrom())
+            .orderByDesc(PolicyRule::getId)
+            .last("LIMIT 1"));
+        if (sameDate != null) {
+            rule.setId(sameDate.getId());
+            policyRuleMapper.updateById(rule);
+            return;
+        }
+        rule.setId(null);
+        rule.setCreateTime(null);
+        rule.setUpdateTime(null);
+        policyRuleMapper.insert(rule);
+    }
+
+    /** 修正指定门店配置历史版本，不影响其他生效版本。 */
+    public void updateDeptPolicyRule(PolicyRule rule) {
+        PolicyRule current = policyRuleMapper.selectById(rule.getId());
+        if (current == null || !"DEPT".equals(current.getScopeType())) {
+            throw new ServiceException("门店配置历史版本不存在，请刷新后重试");
+        }
+        if (rule.getEffectiveFrom() == null) {
+            throw new ServiceException("生效日不能为空");
+        }
+        // 不允许通过历史版本修正规避门店归属，版本仍属于原部门。
+        rule.setScopeType(current.getScopeType());
+        rule.setScopeKey(current.getScopeKey());
+        policyRuleMapper.updateById(rule);
     }
 
     public void saveConversionRule(ConversionRule rule) {
@@ -296,9 +348,13 @@ public class RuleService {
             }
         }
 
-        // dept overrides merged into policy.deptOverride（key=deptId；门店社保扣减标准 socialStandard 等）
+        // dept overrides merged into policy.deptOverride（key=deptId；门店社保基数 baseSocial 等）
+        // 每个部门只取参考日生效的最新版本；同日多次调整按 ID 取最后新增的一版。
         ObjectNode deptOverride = policyNode.has("deptOverride")
             ? (ObjectNode) policyNode.get("deptOverride") : policyNode.putObject("deptOverride");
+        Comparator<PolicyRule> versionOrder = Comparator.comparing(PolicyRule::getEffectiveFrom)
+            .thenComparing(PolicyRule::getId);
+        Map<String, PolicyRule> latestDeptPolicies = new HashMap<>();
         for (PolicyRule p : policies) {
             if (!"DEPT".equals(p.getScopeType()) || p.getScopeKey() == null) {
                 continue;
@@ -309,11 +365,19 @@ public class RuleService {
             if (p.getEffectiveTo() != null && p.getEffectiveTo().isBefore(refDate)) {
                 continue;
             }
+            latestDeptPolicies.merge(p.getScopeKey(), p,
+                (current, candidate) -> versionOrder.compare(candidate, current) > 0 ? candidate : current);
+        }
+        for (PolicyRule p : latestDeptPolicies.values()) {
             try {
                 ObjectNode merged = deptOverride.has(p.getScopeKey())
                     ? (ObjectNode) deptOverride.get(p.getScopeKey()) : objectMapper.createObjectNode();
                 JsonNode incoming = objectMapper.readTree(p.getRuleContent() == null ? "{}" : p.getRuleContent());
                 merged.setAll((ObjectNode) incoming);
+                // 门店社保基数（base_social 列）：按门店覆盖，未配置回退全局 baseSocial
+                if (p.getBaseSocial() != null) {
+                    merged.put("baseSocial", p.getBaseSocial().toString());
+                }
                 deptOverride.set(p.getScopeKey(), merged);
             } catch (Exception e) {
                 log.warn("dept policy rule content parse failed, scopeKey={}", p.getScopeKey(), e);
@@ -393,21 +457,21 @@ public class RuleService {
         }
 
         /**
-         * 门店级政策覆盖（policy.deptOverride[deptId]），如门店社保扣减标准。
+         * 门店级政策覆盖（policy.deptOverride[deptId]），如门店社保基数。
          */
         public JsonNode deptOverride(Long deptId) {
             return root.path("policy").path("deptOverride").path(String.valueOf(deptId));
         }
 
         /**
-         * 门店社保扣减标准（每人每月固定额，DEPT 政策 socialStandard），未配置返回 0。
+         * 门店社保基数（DEPT 政策 base_social）：按门店配置；未按门店配置时回退全局 baseSocial。
          */
-        public java.math.BigDecimal deptSocialStandard(Long deptId) {
-            JsonNode n = deptOverride(deptId).path("socialStandard");
-            if (n.isMissingNode() || n.isNull()) {
-                return java.math.BigDecimal.ZERO;
+        public java.math.BigDecimal baseSocial(Long deptId) {
+            JsonNode n = deptOverride(deptId).path("baseSocial");
+            if (!n.isMissingNode() && !n.isNull() && !n.asText("").isBlank()) {
+                return new java.math.BigDecimal(n.asText("0"));
             }
-            return new java.math.BigDecimal(n.asText("0"));
+            return new java.math.BigDecimal(policy().path("baseSocial").asText("1637.15"));
         }
 
         public java.math.BigDecimal conversionFactor(String bizType) {

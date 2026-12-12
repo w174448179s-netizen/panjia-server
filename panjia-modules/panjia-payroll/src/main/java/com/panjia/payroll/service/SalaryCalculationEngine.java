@@ -51,11 +51,11 @@ public class SalaryCalculationEngine {
         public Map<Long, List<CommissionItemDTO>> newsignByEmp;
         /** deptId -> 门店新签计薪业绩合计（已折算） */
         public Map<Long, BigDecimal> deptNewSignTotal;
-        /** deptId -> 门店社保业绩扣款（门店社保扣减标准 × 计缴参保人数，店长/总监计薪基数扣减项） */
+        /** deptId -> 门店社保业绩扣款（门店社保基数 × 计缴参保人数，店长/总监计薪基数扣减项） */
         public Map<Long, BigDecimal> deptEmployerSocialTotal;
-        /** deptId -> 门店社保扣减标准（每人每月固定额，DEPT 政策 socialStandard） */
+        /** deptId -> 门店社保基数（每人每月，DEPT 政策 baseSocial，用于社保业绩扣款展示） */
         public Map<Long, BigDecimal> deptSocialStandard;
-        /** deptId -> 门店计缴参保人数（非兼职+参保+个人社保比例>30%） */
+        /** deptId -> 门店计缴参保人数（非兼职+参保+个人社保比例>30%；店长本人及「不计入店长团队」员工不计入） */
         public Map<Long, Integer> deptInsuredCount;
         /** deptId -> 门店当月新签与结佣差额（门店月度配置，未配置=0，计薪基数直接扣减项） */
         public Map<Long, BigDecimal> deptDiffTotal;
@@ -64,7 +64,7 @@ public class SalaryCalculationEngine {
         // 店长团队提成用上方排除后口径；店长/总监同组数字允许不同，开关语义=只影响店长） =====
         /** deptId -> 组新签合计（原始，含被排除员工） */
         public Map<Long, BigDecimal> deptNewSignTotalRaw;
-        /** deptId -> 社保业绩扣款（原始人数口径） */
+        /** deptId -> 社保业绩扣款（原始人数口径：含「不计入店长团队」员工，但同样不含店长本人） */
         public Map<Long, BigDecimal> deptEmployerSocialTotalRaw;
         /** 算薪期间的规则快照（主快照） */
         public RuleService.ParsedSnapshot snapshot;
@@ -376,12 +376,13 @@ public class SalaryCalculationEngine {
             boolean leaveInPeriod = leaveDate != null
                 && YearMonth.from(leaveDate).equals(periodMonth)
                 && leaveDate.isBefore(monthEnd);
+            int employedDays = monthDays;
             BigDecimal prorateFactor;
             if (hireInPeriod || leaveInPeriod) {
                 // 在岗天数 = min(月底, 离职日 or 月底) − max(1, 入职日 or 1) + 1
                 LocalDate periodStart = hireInPeriod ? hireDate : monthStart;
                 LocalDate periodEnd = leaveInPeriod ? leaveDate : monthEnd;
-                int employedDays = (int) (periodEnd.toEpochDay() - periodStart.toEpochDay()) + 1;
+                employedDays = (int) (periodEnd.toEpochDay() - periodStart.toEpochDay()) + 1;
                 prorateFactor = BigDecimal.valueOf(employedDays)
                     .divide(BigDecimal.valueOf(monthDays), 6, RoundingMode.HALF_UP);
             } else {
@@ -393,7 +394,7 @@ public class SalaryCalculationEngine {
 
                 // 团队提成 = (组新签合计 - 店长本人新签 - 组社保业绩扣款 - 新签与结佣差额) × teamRate
                 // 口径：团队业绩 = 店长所在组别新签合计，排除店长本人的新签（2026-10-12 改，不再归一到门店）
-                // 社保业绩扣款 = 组社保扣减标准 × 组计缴参保人数（非兼职+参保+个人比例>30%）
+                // 社保业绩扣款 = 组社保基数 × 组计缴参保人数（非兼职+参保+个人比例>30%，店长本人不计入）
                 // 新签与结佣差额 = 组当月配置值（pj_payroll_dept_monthly_config）
                 BigDecimal teamRate = bd(rank.path("teamRate").asText("0.10"));
                 Long groupDeptId = emp.getDeptId();
@@ -446,7 +447,7 @@ public class SalaryCalculationEngine {
                     d.setGuaranteeCalcProcess(writeGuaranteeJson(gp));
                 }
 
-                // 落地：店长 sheet 展示字段（组新签/社保标准/参保人数/社保业绩扣款/差额/团队提成比例/保底）
+                // 落地：店长 sheet 展示字段（组新签/社保基数/参保人数/社保业绩扣款/差额/团队提成比例/保底）
                 BigDecimal deptStandard = input.deptSocialStandard == null
                     ? BigDecimal.ZERO : input.deptSocialStandard.getOrDefault(groupDeptId, BigDecimal.ZERO);
                 int insuredCount = input.deptInsuredCount == null
@@ -467,7 +468,8 @@ public class SalaryCalculationEngine {
                 // 对齐天街工资表总监 sheet（每组一行：新签/社保/合计/跳点/提成金额，
                 // 提成金额汇总到第一行发工资）。
                 // 口径（2026-10-19）：「不计入店长团队」开关只影响店长团队提成，
-                // 总监管辖组跳点用原始口径（含被排除员工），同组数字与店长侧允许不同
+                // 总监管辖组跳点用原始口径（含被排除员工），同组数字与店长侧允许不同。
+                // 店长本人社保不计入任何团队业绩（2026-12 定稿，总监侧同样剔除）
                 Map<Long, BigDecimal> dirNewSign = input.deptNewSignTotalRaw != null
                     ? input.deptNewSignTotalRaw : input.deptNewSignTotal;
                 Map<Long, BigDecimal> dirSocialMap = input.deptEmployerSocialTotalRaw != null
@@ -623,7 +625,7 @@ public class SalaryCalculationEngine {
                     // 保底补足计算过程：保底线 vs 个人新签提成（含分笔回溯），未触发也落地供前端展示
                     Map<String, Object> gp = new java.util.LinkedHashMap<>();
                     gp.put("minSalary", minSalary);
-                    if (hireInPeriod) {
+                    if (hireInPeriod || leaveInPeriod) {
                         gp.put("proratedMinSalary", proratedMinSalary);
                         gp.put("prorateFactor", prorateFactor);
                     }
@@ -637,7 +639,7 @@ public class SalaryCalculationEngine {
             d.setBaseSalary(MoneyUtil.round2(baseSalary));
 
             // 日工资 = 底薪 / 当月自然天数（2026-10 改：不再用 21.75 工作日口径）。
-            // 入职当月：底薪 = 入职日（含）至月底天数 × 日工资；非入职月发满月底薪。
+            // 入职/离职当月：底薪 = 在岗天数（含入职日、离职日）× 日工资；非入职/离职月发满月底薪。
             // dailyWageFull 始终以满月底薪为基（底薪折算专用），不受折算影响。
             BigDecimal dailyWageFull = baseSalary.signum() > 0
                 ? baseSalary.divide(BigDecimal.valueOf(monthDays), 6, RoundingMode.HALF_UP)
@@ -651,8 +653,7 @@ public class SalaryCalculationEngine {
                 ? absentBaseSalary.divide(BigDecimal.valueOf(monthDays), 6, RoundingMode.HALF_UP)
                 : BigDecimal.ZERO;
             BigDecimal payableBaseSalary = baseSalary;
-            if (baseSalary.signum() > 0 && hireInPeriod) {
-                int employedDays = monthDays - emp.getHireDate().getDayOfMonth() + 1;
+            if (baseSalary.signum() > 0 && (hireInPeriod || leaveInPeriod)) {
                 payableBaseSalary = MoneyUtil.round2(dailyWageFull.multiply(BigDecimal.valueOf(employedDays)));
                 d.setBaseSalary(payableBaseSalary);
             }
@@ -690,28 +691,55 @@ public class SalaryCalculationEngine {
 
             // 社保
             // 档位与职级无关、按人核定（2026-08 实测：同为 A2 有 0/70%/100%/固定档多种），
-            // 优先取员工级自定义金额（SalaryFact SOCIAL_FEE），null 则走三级取值：
+            // 优先取员工级自定义金额（SalaryFact SOCIAL_FEE）：仅「非空且非 0」视为有效覆盖；
+            // null/0 表示未单独核定（清空即回退），走三级取值：
             // 职级固定额 socialFixedFee > 职级比例 socialSettlementRatio × baseSocial
+            // baseSocial 按门店取（DEPT 政策），未配置回退全局
             BigDecimal socialFee = BigDecimal.ZERO;
             BigDecimal employerSocial = BigDecimal.ZERO;
-            if (!parttime && Boolean.TRUE.equals(emp.getSocialInsured())) {
-                if (emp.getSocialFee() != null) {
-                    socialFee = emp.getSocialFee();
-                    BigDecimal baseSocial = bd(policy.path("baseSocial").asText("1637.15"));
+            // 社保计算来源（落 social_calc_process，供前端展示真实基数/比例）：
+            // EXEMPT=兼职/未参保/他处已缴，CUSTOM=员工档案核定金额，LEVEL_FIXED=职级固定额，RATIO=门店基数×职级比例
+            String socialMode = "EXEMPT";
+            BigDecimal socialBase = null;
+            BigDecimal socialRatio = null;
+            BigDecimal customSocialFee = emp.getSocialFee();
+            boolean hasCustomSocialFee = customSocialFee != null && customSocialFee.signum() != 0;
+            // 他处已缴：个人与公司社保均为 0；其他状态的 0 仍表示未自定义并走默认算法。
+            if (!parttime && Boolean.TRUE.equals(emp.getSocialInsured())
+                && !"EXTERNAL".equals(emp.getSocialStatus())) {
+                BigDecimal baseSocial = snap.baseSocial(emp.getDeptId());
+                socialBase = baseSocial;
+                if (hasCustomSocialFee) {
+                    socialMode = "CUSTOM";
+                    socialFee = customSocialFee;
                     employerSocial = MoneyUtil.round2(baseSocial.subtract(socialFee).max(BigDecimal.ZERO));
                 } else if (policy.path("socialFixedFee").has(level)) {
-                    BigDecimal baseSocial = bd(policy.path("baseSocial").asText("1637.15"));
+                    socialMode = "LEVEL_FIXED";
                     socialFee = bd(policy.path("socialFixedFee").path(level).asText("0"));
                     employerSocial = MoneyUtil.round2(baseSocial.subtract(socialFee).max(BigDecimal.ZERO));
                 } else {
-                    BigDecimal baseSocial = bd(policy.path("baseSocial").asText("1637.15"));
+                    socialMode = "RATIO";
                     BigDecimal ratio = bd(snap.socialRatio().path(level).asText("0.30"));
+                    socialRatio = ratio;
                     socialFee = MoneyUtil.round2(baseSocial.multiply(ratio));
                     employerSocial = MoneyUtil.round2(baseSocial.multiply(BigDecimal.ONE.subtract(ratio)));
                 }
             }
             d.setSocialFee(socialFee);
             d.setEmployerSocial(employerSocial);
+            // 社保扣款计算过程落地：基数取门店政策、比例取职级配置；历史批次无此字段时前端只展示金额
+            Map<String, Object> socialProcess = new java.util.LinkedHashMap<>();
+            socialProcess.put("mode", socialMode);
+            socialProcess.put("level", level);
+            if (socialBase != null) {
+                socialProcess.put("base", socialBase);
+            }
+            if (socialRatio != null) {
+                socialProcess.put("ratio", socialRatio);
+            }
+            socialProcess.put("fee", socialFee);
+            socialProcess.put("employer", employerSocial);
+            d.setSocialCalcProcess(writeSocialJson(socialProcess));
 
             // 公积金
             BigDecimal housingFund = BigDecimal.ZERO;
@@ -961,6 +989,16 @@ public class SalaryCalculationEngine {
         }
     }
 
+    /** 社保扣款计算过程 → 溯源 JSON（social_calc_process 列） */
+    private String writeSocialJson(Object process) {
+        try {
+            return ADJUST_JSON.writeValueAsString(process);
+        } catch (Exception e) {
+            log.warn("社保扣款计算过程JSON序列化失败", e);
+            return null;
+        }
+    }
+
     /** 伯乐奖励分期间计算过程 → 溯源 JSON（mentor_bonus_calc_process 列） */
     private String writeMentorBonusJson(List<Map<String, Object>> steps) {
         try {
@@ -1068,7 +1106,7 @@ public class SalaryCalculationEngine {
             return false;
         }
         String level = emp.getLevelCode() == null ? "A0" : emp.getLevelCode();
-        BigDecimal baseSocial = bd(snap.policy().path("baseSocial").asText("1637.15"));
+        BigDecimal baseSocial = snap.baseSocial(emp.getDeptId());
         BigDecimal personalFee;
         if (emp.getSocialFee() != null) {
             personalFee = emp.getSocialFee();
@@ -1082,17 +1120,25 @@ public class SalaryCalculationEngine {
             && personalFee.multiply(HUNDRED).compareTo(baseSocial.multiply(THIRTY)) > 0;
     }
 
+    /**
+     * 是否店长（团队业绩归属人）：岗位含「店长」或职级 S 系。
+     * <p>店长本人的社保不计入任何团队业绩（店长/总监）的社保业绩扣款（2026-12 统一口径）。
+     */
+    static boolean isStoreManager(EmployeeSnapshot emp) {
+        String pos = emp.getPosition();
+        if (pos != null && pos.contains("店长")) return true;
+        String level = emp.getLevelCode();
+        return level != null && level.startsWith("S");
+    }
+
     private EmployeeRole resolveRole(EmployeeSnapshot emp) {
         String pos = emp.getPosition();
         if (pos != null) {
             if (pos.contains("总监")) return EmployeeRole.DIRECTOR;
-            if (pos.contains("店长")) return EmployeeRole.MANAGER;
         }
+        if (isStoreManager(emp)) return EmployeeRole.MANAGER;
         String level = emp.getLevelCode();
-        if (level != null) {
-            if (level.startsWith("S")) return EmployeeRole.MANAGER;
-            if ("D".equals(level)) return EmployeeRole.DIRECTOR;
-        }
+        if (level != null && "D".equals(level)) return EmployeeRole.DIRECTOR;
         return EmployeeRole.AGENT;
     }
 

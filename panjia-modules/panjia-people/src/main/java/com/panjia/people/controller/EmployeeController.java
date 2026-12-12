@@ -11,6 +11,8 @@ import org.dromara.common.log.enums.BusinessType;
 import org.dromara.common.mybatis.core.page.PageQuery;
 import org.dromara.common.satoken.utils.LoginHelper;
 import org.dromara.common.web.core.BaseController;
+import com.panjia.common.datascope.PanjiaDataScopeResult;
+import com.panjia.common.datascope.PanjiaDataScopeService;
 import com.panjia.people.domain.PeopleImportBatch;
 import com.panjia.people.domain.PeopleImportIssue;
 import com.panjia.people.dto.ChangeLogVO;
@@ -70,6 +72,7 @@ public class EmployeeController extends BaseController {
     private final DeptPort deptPort;
     private final com.panjia.contracts.port.PerfSchemeQueryPort perfSchemeQueryPort;
     private final com.panjia.people.service.EmployeeExcelExporter employeeExcelExporter;
+    private final PanjiaDataScopeService dataScopeService;
 
     /**
      * 绩效方案清单（员工编辑表单指派下拉数据源；方案本体由薪酬域配置维护）。
@@ -131,6 +134,22 @@ public class EmployeeController extends BaseController {
     public R<Void> edit(@PathVariable Long employeeId, @Validated @RequestBody EmployeeUpdateDTO dto) {
         employeeService.updateEmployee(employeeId, dto, LoginHelper.getUserId());
         return R.ok();
+    }
+
+    /**
+     * 重置员工工资/合同查询密码（清空后员工首次进入查询页需重新设置）。
+     * <p>
+     * 管理员无法查看原密码，只能重置；权限沿用员工编辑权限。
+     *
+     * @param employeeId 员工 ID
+     * @return 结果
+     */
+    @SaCheckPermission("people:employee:edit")
+    @Log(title = "员工管理", businessType = BusinessType.UPDATE)
+    @PostMapping("/{employeeId}/reset-query-password")
+    public R<Void> resetQueryPassword(@PathVariable Long employeeId) {
+        employeeService.resetSalaryQueryPassword(employeeId);
+        return R.ok("查询密码已重置");
     }
 
     /**
@@ -203,6 +222,25 @@ public class EmployeeController extends BaseController {
     @GetMapping("/deptTree")
     public R<List<DeptNode>> deptTree() {
         return R.ok(deptPort.listDeptTree());
+    }
+
+    /**
+     * 当前登录用户的数据权限范围（按角色 sys_role.data_scope 解析）。
+     * <p>
+     * 前端 useDeptScope 用它裁剪门店树：unrestricted=true 时显示全部；
+     * 否则仅显示 roots/deptIds 内的部门。
+     *
+     * @return 数据权限范围
+     */
+    @GetMapping("/dataScope")
+    public R<Map<String, Object>> dataScope() {
+        PanjiaDataScopeResult scope = dataScopeService.resolve();
+        return R.ok(Map.of(
+            "unrestricted", scope.isUnrestricted(),
+            "selfOnly", scope.isSelfOnly(),
+            "roots", scope.rootList(),
+            "deptIds", scope.allowedDeptIdList() == null ? List.of() : scope.allowedDeptIdList()
+        ));
     }
 
     /**
@@ -309,7 +347,7 @@ public class EmployeeController extends BaseController {
      * @param query    筛选条件
      * @param response HTTP 响应
      */
-    @SaCheckPermission("people:employee:list")
+    @SaCheckPermission("people:employee:export")
     @GetMapping("/export")
     public void exportEmployees(EmployeeQuery query, HttpServletResponse response) {
         com.panjia.importutil.template.model.ImportTemplate template =

@@ -352,7 +352,7 @@ public class RuoYiDeptAdapter implements DeptPort {
     @Override
     public Map<Long, String> findStoreDepts() {
         // 业务组（门店A组/B组等）= 门店（顶级根直接子部门）的子部门；
-        // 薪酬配置（社保扣减标准/门店月度配置）与算薪取数统一按组级 deptId
+        // 薪酬配置（社保基数/门店月度配置）与算薪取数统一按组级 deptId
         List<SysDept> roots = sysDeptMapper.selectList(new LambdaQueryWrapper<SysDept>()
             .select(SysDept::getDeptId)
             .eq(SysDept::getParentId, 0L));
@@ -375,6 +375,22 @@ public class RuoYiDeptAdapter implements DeptPort {
         Map<Long, String> result = new LinkedHashMap<>();
         for (SysDept g : groups) {
             result.put(g.getDeptId(), g.getDeptName());
+        }
+        return result;
+    }
+
+    @Override
+    public Map<Long, String> findDeptNames(Collection<Long> deptIds) {
+        if (deptIds == null || deptIds.isEmpty()) {
+            return Map.of();
+        }
+        List<SysDept> depts = sysDeptMapper.selectList(new LambdaQueryWrapper<SysDept>()
+            .select(SysDept::getDeptId, SysDept::getDeptName)
+            .in(SysDept::getDeptId, deptIds)
+            .orderByAsc(SysDept::getOrderNum, SysDept::getDeptId));
+        Map<Long, String> result = new LinkedHashMap<>();
+        for (SysDept d : depts) {
+            result.put(d.getDeptId(), d.getDeptName());
         }
         return result;
     }

@@ -56,7 +56,7 @@ if [ "$BACKEND" = "1" ]; then
     $MVN clean package -Pprod -DskipTests -q
     [ -f "ruoyi-admin/target/ruoyi-admin.jar" ] || fail "打包失败"
 
-    # 基础镜像预拉兜底：多镜像源 pull 后 retag，避免 daocloud 等源间歇 502 卡死构建
+    # 本地不存在时才通过镜像加速源预拉；日常构建复用本地公共基础镜像和缓存层。
     BASE_IMAGE="eclipse-temurin:21-jre-jammy"
     if ! docker image inspect "$BASE_IMAGE" >/dev/null 2>&1; then
         info ">>> 预拉基础镜像 $BASE_IMAGE ..."
@@ -72,10 +72,9 @@ if [ "$BACKEND" = "1" ]; then
         [ "$PULLED" = "1" ] || fail "基础镜像拉取失败：$BASE_IMAGE"
     fi
 
-    info ">>> docker build..."
-    # DOCKER_BUILDKIT=1：启用 BuildKit，分层缓存命中时明确显示 CACHED，
-    # 避免每次发版重装 postgresql-client 等基础层（只要 Dockerfile 前段不变就命中缓存）
-    DOCKER_BUILDKIT=1 docker build -t panjia-server:latest "$PROJECT_DIR"
+    info ">>> docker build（复用公共基础镜像和缓存，禁止自动拉取）..."
+    DOCKER_BUILDKIT=1 docker build --pull=false --provenance=false --sbom=false \
+        -t panjia-server:latest "$PROJECT_DIR"
 
     info ">>> docker save → panjia-server-latest.tar..."
     docker save -o "$SCRIPT_DIR/panjia-server-latest.tar" panjia-server:latest

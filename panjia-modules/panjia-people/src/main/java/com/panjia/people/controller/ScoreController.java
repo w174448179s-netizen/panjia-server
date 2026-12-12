@@ -91,12 +91,16 @@ public class ScoreController extends BaseController {
      * 数据权限同 /my/list：超管/总监全量、店长本门店子树、其他仅本人。
      *
      * @param scoreMonth 积分月份（yyyy-MM）
+     * @param deptId     门店筛选（可选，仅数据权限范围内生效）
+     * @param employeeId 员工筛选（可选，仅数据权限范围内生效）
      * @return 每日明细列表
      */
     @SaCheckPermission("people:score:my:query")
     @GetMapping("/my/details")
-    public R<List<ScoreDetailVO>> myDetails(@RequestParam String scoreMonth) {
-        return R.ok(scoreService.listMyDetails(LoginHelper.getUserId(), scoreMonth));
+    public R<List<ScoreDetailVO>> myDetails(@RequestParam String scoreMonth,
+                                           @RequestParam(required = false) Long deptId,
+                                           @RequestParam(required = false) Long employeeId) {
+        return R.ok(scoreService.listMyDetails(LoginHelper.getUserId(), scoreMonth, deptId, employeeId));
     }
 
     /**
@@ -133,7 +137,7 @@ public class ScoreController extends BaseController {
      * 由人事调整晚提交次数；平均积分/等级/扣点/扣款随修改实时重算。
      * 仅期间未锁定（未提交审批）时允许修改。
      */
-    @SaCheckPermission("people:score:list")
+    @SaCheckPermission("people:score:edit")
     @Log(title = "积分原始事实修改", businessType = BusinessType.UPDATE)
     @PutMapping("/{id}")
     public R<Void> updateRawFacts(@PathVariable Long id, @RequestBody Map<String, Object> body) {

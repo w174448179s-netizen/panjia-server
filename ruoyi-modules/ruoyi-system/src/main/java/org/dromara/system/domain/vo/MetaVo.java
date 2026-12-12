@@ -38,6 +38,16 @@ public class MetaVo {
     private String activeMenu;
 
     /**
+     * 进入该路由是否需要二次密码
+     */
+    private Boolean secondPwd;
+
+    /**
+     * 菜单 ID（前端请求头 X-Menu-Id 使用，用于按菜单解析数据权限）
+     */
+    private Long menuId;
+
+    /**
      * 构造路由显示信息。
      *
      * @param title 路由标题

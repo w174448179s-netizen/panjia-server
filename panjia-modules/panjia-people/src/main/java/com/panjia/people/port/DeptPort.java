@@ -92,6 +92,14 @@ public interface DeptPort {
     Map<Long, String> findStoreDepts();
 
     /**
+     * 批量取部门单层展示名（dept_name，不含父级路径）。
+     *
+     * @param deptIds 部门 ID 集合
+     * @return deptId → 部门名；不存在的部门不在结果中
+     */
+    Map<Long, String> findDeptNames(Collection<Long> deptIds);
+
+    /**
      * 列出全部正常状态部门的类别编码信息（店组虚拟人候选列表用）。
      *
      * @return 部门列表（deptId/deptName/deptCategory），按 deptId 升序

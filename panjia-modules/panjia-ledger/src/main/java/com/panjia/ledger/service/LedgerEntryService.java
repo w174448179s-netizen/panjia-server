@@ -7,6 +7,7 @@ import com.panjia.ledger.dto.DeptRowDTO;
 import com.panjia.ledger.dto.LedgerEntryExcelRow;
 import com.panjia.ledger.dto.LedgerEntryVO;
 import com.panjia.ledger.dto.LedgerImportResultVO;
+import com.panjia.common.datascope.PanjiaDataScopeResult;
 import com.panjia.ledger.mapper.LedgerEntryMapper;
 import com.panjia.ledger.mapper.LedgerSubjectMapper;
 import lombok.RequiredArgsConstructor;
@@ -18,16 +19,19 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.YearMonth;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.stream.Collectors;
 
 /**
  * 部门收支录入服务。
- * <p>录入只允许发生在科目叶子节点与部门叶子节点；后台统一保存生效/失效日期（天）。</p>
+ * <p>录入只允许发生在科目叶子节点与部门叶子节点（根部门「天街地产」除外）；
+ * 后台统一保存生效/失效日期（天）。</p>
  */
 @Service
 @RequiredArgsConstructor
@@ -41,7 +45,23 @@ public class LedgerEntryService {
      * 查询某归属月生效的录入明细（生效期间与归属月相交即返回）。
      * 前端用返回的 startDate/endDate 展示实际期间。
      */
-    public List<LedgerEntryVO> list(String period, String direction, Long deptId, Long subjectId) {
+    public List<LedgerEntryVO> list(String period, String direction, Long deptId, Long subjectId,
+                                    PanjiaDataScopeResult scope) {
+        // 数据权限：全部→不限；仅本人→收支录入按部门归属、无个人归属，返回空；部门范围→强制限定在允许集合内
+        if (scope != null && scope.isSelfOnly()) {
+            return List.of();
+        }
+        Set<Long> allowedDeptIds = (scope == null || scope.isUnrestricted()) ? null : scope.getDeptIds();
+        if (allowedDeptIds != null) {
+            if (allowedDeptIds.isEmpty()) {
+                return List.of();
+            }
+            if (deptId != null && !allowedDeptIds.contains(deptId)) {
+                // 前端传入越权部门：直接返回空，防止绕过前端筛选
+                return List.of();
+            }
+        }
+
         LambdaQueryWrapper<LedgerEntry> wrapper = new LambdaQueryWrapper<>();
         if (StringUtils.isNotBlank(period)) {
             YearMonth ym = parsePeriod(period);
@@ -50,8 +70,12 @@ public class LedgerEntryService {
         }
         wrapper.eq(StringUtils.isNotBlank(direction), LedgerEntry::getDirection, direction)
             .eq(deptId != null, LedgerEntry::getDeptId, deptId)
-            .eq(subjectId != null, LedgerEntry::getSubjectId, subjectId)
-            .orderByDesc(LedgerEntry::getStartDate)
+            .eq(subjectId != null, LedgerEntry::getSubjectId, subjectId);
+        // 未指定部门时按数据权限集合过滤；指定且在权限内时上面 .eq 已限定
+        if (allowedDeptIds != null && deptId == null) {
+            wrapper.in(LedgerEntry::getDeptId, allowedDeptIds);
+        }
+        wrapper.orderByDesc(LedgerEntry::getStartDate)
             .orderByDesc(LedgerEntry::getId);
 
         List<LedgerEntry> entries = entryMapper.selectList(wrapper);
@@ -81,20 +105,36 @@ public class LedgerEntryService {
      */
     public Long create(LedgerEntry entry, Long operatorId) {
         validate(entry);
+        if (StringUtils.isNotBlank(entry.getSourceSerialNo())) {
+            entry.setSourceSerialNo(entry.getSourceSerialNo().trim());
+        }
         LedgerEntry existing = findSamePeriod(entry.getSubjectId(), entry.getDeptId(),
             entry.getStartDate(), entry.getEndDate(), null);
         if (existing != null) {
             existing.setAmount(entry.getAmount());
             existing.setRemark(entry.getRemark());
+            if (StringUtils.isNotBlank(entry.getSourceSerialNo())) {
+                existing.setSourceSerialNo(entry.getSourceSerialNo());
+            }
             existing.setUpdateTime(LocalDateTime.now());
             entryMapper.updateById(existing);
             return existing.getId();
+        }
+        // 记账流水号：手工/导入未填时按「年月日时分秒 + 5 位随机数」自动生成
+        if (StringUtils.isBlank(entry.getSourceSerialNo())) {
+            entry.setSourceSerialNo(generateSourceSerialNo());
         }
         entry.setCreateBy(operatorId);
         entry.setCreateTime(LocalDateTime.now());
         entry.setUpdateTime(LocalDateTime.now());
         entryMapper.insert(entry);
         return entry.getId();
+    }
+
+    /** 生成记账流水号：yyyyMMddHHmmss + 5 位随机数 */
+    private String generateSourceSerialNo() {
+        return LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMddHHmmss"))
+            + String.format("%05d", ThreadLocalRandom.current().nextInt(100000));
     }
 
     /** 查找同科目 + 同部门 + 同生效/失效日期的记录（excludeId 用于编辑时排除自身） */
@@ -128,6 +168,9 @@ public class LedgerEntryService {
         db.setStartDate(input.getStartDate());
         db.setEndDate(input.getEndDate());
         db.setRemark(input.getRemark());
+        if (StringUtils.isNotBlank(input.getSourceSerialNo())) {
+            db.setSourceSerialNo(input.getSourceSerialNo().trim());
+        }
         db.setUpdateTime(LocalDateTime.now());
         entryMapper.updateById(db);
     }
@@ -163,7 +206,10 @@ public class LedgerEntryService {
         }
     }
 
-    /** 部门必须是启用且无下级的叶子节点，避免报表无法归属 */
+    /**
+     * 部门必须是启用且无下级的叶子节点，避免报表无法归属；
+     * 根部门「天街地产」例外：报表为其单独成列，总部收支需要直接录在该部门。
+     */
     private void assertLeafDept(Long deptId) {
         List<DeptRowDTO> depts = entryMapper.selectActiveDepts();
         Map<Long, DeptRowDTO> map = depts.stream()
@@ -172,10 +218,11 @@ public class LedgerEntryService {
         if (dept == null) {
             throw new ServiceException("部门不存在或已停用");
         }
+        boolean isRootDept = dept.getParentId() != null && dept.getParentId() == 0L;
         Set<Long> parents = depts.stream()
             .map(DeptRowDTO::getParentId)
             .collect(Collectors.toSet());
-        if (parents.contains(deptId)) {
+        if (!isRootDept && parents.contains(deptId)) {
             throw new ServiceException("只能在末级部门录入");
         }
     }
@@ -283,13 +330,15 @@ public class LedgerEntryService {
         entry.setStartDate(parseDate(row.getStartDate(), "生效日期"));
         entry.setEndDate(parseDate(row.getEndDate(), "失效日期"));
         entry.setRemark(StringUtils.trim(row.getRemark()));
+        entry.setSourceSerialNo(StringUtils.trim(row.getSerialNo()));
         return entry;
     }
 
     private boolean isBlankRow(LedgerEntryExcelRow row) {
         return StringUtils.isBlank(row.getDirection()) && StringUtils.isBlank(row.getSubjectPath())
             && StringUtils.isBlank(row.getDeptName()) && StringUtils.isBlank(row.getAmount())
-            && StringUtils.isBlank(row.getStartDate()) && StringUtils.isBlank(row.getEndDate());
+            && StringUtils.isBlank(row.getStartDate()) && StringUtils.isBlank(row.getEndDate())
+            && StringUtils.isBlank(row.getRemark()) && StringUtils.isBlank(row.getSerialNo());
     }
 
     private String parseDirection(String text) {

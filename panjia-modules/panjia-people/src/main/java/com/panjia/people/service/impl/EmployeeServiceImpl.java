@@ -23,6 +23,9 @@ import com.panjia.people.mapper.ChangeLogMapper;
 import com.panjia.people.mapper.EmployeeMapper;
 import com.panjia.people.mapper.SalaryFactMapper;
 import com.panjia.people.mapper.SalaryRecordMapper;
+import com.panjia.common.datascope.PanjiaDataScopeResult;
+import com.panjia.common.datascope.PanjiaDataScopeService;
+import com.panjia.common.util.DeptScopeUtils;
 import com.panjia.people.port.AccountPort;
 import com.panjia.people.port.DeptPort;
 import com.panjia.people.service.EmployeeService;
@@ -32,6 +35,7 @@ import org.dromara.common.core.domain.PageResult;
 import org.dromara.common.core.exception.ServiceException;
 import org.dromara.common.core.utils.StringUtils;
 import org.dromara.common.mybatis.core.page.PageQuery;
+import org.dromara.common.satoken.utils.LoginHelper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -69,6 +73,14 @@ public class EmployeeServiceImpl implements EmployeeService {
     private static final String BOOL_TRUE = "true";
     /** 布尔事实假值 */
     private static final String BOOL_FALSE = "false";
+    /** 社保状态：本公司缴纳 */
+    private static final String SOCIAL_STATUS_COMPANY = "COMPANY";
+    /** 社保状态：他处已缴 */
+    private static final String SOCIAL_STATUS_EXTERNAL = "EXTERNAL";
+    /** 社保状态：未缴纳 */
+    private static final String SOCIAL_STATUS_NONE = "NONE";
+    /** 旧数据「他处已缴」金额哨兵上限（严格小于） */
+    private static final java.math.BigDecimal EXTERNAL_SOCIAL_FEE_LIMIT = new java.math.BigDecimal("0.1");
     /** 无伯乐时 MENTOR 事实存储值 */
     private static final String NO_MENTOR = "";
     /**
@@ -85,14 +97,26 @@ public class EmployeeServiceImpl implements EmployeeService {
     private final ChangeLogMapper changeLogMapper;
     private final AccountPort accountPort;
     private final DeptPort deptPort;
+    private final PanjiaDataScopeService dataScopeService;
     private final com.panjia.contracts.port.PerfSchemeQueryPort perfSchemeQueryPort;
 
     // ==================== 查询 ====================
 
+    /**
+     * 行级数据权限校验：当前登录用户是否有权访问指定部门的员工数据。
+     * 超管 / 无归属部门 / 无登录上下文（内部定时任务）→ 不限制；其余角色仅本部门（含下级）可见。
+     */
+    private void assertEmployeeDeptScope(Long deptId) {
+        List<Long> scope = DeptScopeUtils.selfDeptSubtree(deptPort::findDeptAndChildIds);
+        if (scope != null && (deptId == null || !scope.contains(deptId))) {
+            throw new ServiceException("无权访问该员工数据");
+        }
+    }
+
     @Override
     public PageResult<EmployeeVO> pageList(EmployeeQuery query, PageQuery pageQuery) {
         LambdaQueryWrapper<Employee> wrapper = buildListWrapper(query);
-        Page<Employee> page = employeeMapper.selectPage(pageQuery.build(), wrapper);
+        Page<Employee> page = employeeMapper.selectPageWithDataScope(pageQuery.build(), wrapper);
         List<EmployeeVO> vos = page.getRecords().stream().map(this::toVO).toList();
         enrich(vos);
         return PageResult.build(vos, page.getTotal());
@@ -101,7 +125,7 @@ public class EmployeeServiceImpl implements EmployeeService {
     @Override
     public List<EmployeeVO> listForExport(EmployeeQuery query) {
         LambdaQueryWrapper<Employee> wrapper = buildListWrapper(query);
-        List<Employee> emps = employeeMapper.selectList(wrapper);
+        List<Employee> emps = employeeMapper.selectListWithDataScope(wrapper);
         List<EmployeeVO> vos = emps.stream().map(this::toVO).toList();
         enrich(vos);
         return vos;
@@ -124,6 +148,22 @@ public class EmployeeServiceImpl implements EmployeeService {
         if (query.getDeptId() != null) {
             List<Long> deptIds = deptPort.findDeptAndChildIds(query.getDeptId());
             wrapper.in(Employee::getDeptId, deptIds);
+        }
+        // 角色数据权限（sys_role.data_scope）：不再写死本部门，完全按角色配置过滤
+        PanjiaDataScopeResult scope = dataScopeService.resolve();
+        if (!scope.isUnrestricted()) {
+            if (scope.isSelfOnly()) {
+                wrapper.eq(Employee::getUserId, LoginHelper.getUserId());
+            } else if (query.getDeptId() != null) {
+                if (!scope.getDeptIds().contains(query.getDeptId())) {
+                    throw new ServiceException("无权访问该部门员工数据");
+                }
+            } else if (scope.getDeptIds().isEmpty()) {
+                // 角色未配置任何部门范围 → 无数据
+                wrapper.eq(Employee::getEmployeeId, -1L);
+            } else {
+                wrapper.in(Employee::getDeptId, scope.getDeptIds());
+            }
         }
         if (StringUtils.isNotBlank(query.getPostName())) {
             List<Long> userIds = accountPort.findUserIdsByPostName(query.getPostName());
@@ -159,6 +199,7 @@ public class EmployeeServiceImpl implements EmployeeService {
         if (emp == null) {
             throw new ServiceException("员工不存在，employeeId={}", employeeId);
         }
+        assertEmployeeDeptScope(emp.getDeptId());
         EmployeeVO vo = toVO(emp);
         enrich(List.of(vo));
         return vo;
@@ -166,6 +207,11 @@ public class EmployeeServiceImpl implements EmployeeService {
 
     @Override
     public List<ChangeLogVO> getHistory(Long employeeId) {
+        Employee emp = employeeMapper.selectById(employeeId);
+        if (emp == null) {
+            throw new ServiceException("员工不存在，employeeId={}", employeeId);
+        }
+        assertEmployeeDeptScope(emp.getDeptId());
         List<ChangeLog> logs = changeLogMapper.selectByEmployee(employeeId);
         Set<Long> operatorIds = logs.stream()
             .map(ChangeLog::getOperatorId)
@@ -183,6 +229,9 @@ public class EmployeeServiceImpl implements EmployeeService {
             if (FactType.MENTOR.getCode().equals(log.getChangeField())) {
                 vo.setBeforeValue(displayMentor(log.getBeforeValue()));
                 vo.setAfterValue(displayMentor(log.getAfterValue()));
+            } else if (FactType.SOCIAL_STATUS.getCode().equals(log.getChangeField())) {
+                vo.setBeforeValue(displaySocialStatus(log.getBeforeValue()));
+                vo.setAfterValue(displaySocialStatus(log.getAfterValue()));
             }
             return vo;
         }).toList();
@@ -244,8 +293,13 @@ public class EmployeeServiceImpl implements EmployeeService {
         initFact(emp.getEmployeeId(), FactType.LEVEL, dto.getLevelCode(), effect);
         initFact(emp.getEmployeeId(), FactType.STATUS, emp.getStatus().getCode(), effect);
         initFact(emp.getEmployeeId(), FactType.DEPT, String.valueOf(emp.getDeptId()), effect);
-        initFact(emp.getEmployeeId(), FactType.SOCIAL, boolVal(dto.getSocialInsured()), effect);
-        initFact(emp.getEmployeeId(), FactType.SOCIAL_FEE, decimalVal(dto.getSocialFee()), effect);
+        String socialStatus = resolveSocialStatus(dto.getSocialStatus(), dto.getSocialInsured(), dto.getSocialFee());
+        boolean socialInsured = !SOCIAL_STATUS_NONE.equals(socialStatus);
+        java.math.BigDecimal socialFee = SOCIAL_STATUS_EXTERNAL.equals(socialStatus)
+            ? java.math.BigDecimal.ZERO : dto.getSocialFee();
+        initFact(emp.getEmployeeId(), FactType.SOCIAL, boolVal(socialInsured), effect);
+        initFact(emp.getEmployeeId(), FactType.SOCIAL_STATUS, socialStatus, effect);
+        initFact(emp.getEmployeeId(), FactType.SOCIAL_FEE, decimalVal(socialFee), effect);
         initFact(emp.getEmployeeId(), FactType.HOUSING, boolVal(dto.getHousingInsured()), effect);
         initFact(emp.getEmployeeId(), FactType.COMMERCIAL, boolVal(dto.getCommercialInsured()), effect);
         initFact(emp.getEmployeeId(), FactType.COMMERCIAL_FEE, decimalVal(dto.getCommercialFee()), effect);
@@ -341,8 +395,7 @@ public class EmployeeServiceImpl implements EmployeeService {
             }
 
             // ⑤ 算薪开关/金额（只走 fact）
-            changeBoolFact(employeeId, FactType.SOCIAL, dto.getSocialInsured(), effect, operator);
-            changeDecimalFact(employeeId, FactType.SOCIAL_FEE, dto.getSocialFee(), effect, operator);
+            changeSocialFacts(employeeId, dto, effect, operator);
             changeBoolFact(employeeId, FactType.HOUSING, dto.getHousingInsured(), effect, operator);
             changeBoolFact(employeeId, FactType.COMMERCIAL, dto.getCommercialInsured(), effect, operator);
             changeDecimalFact(employeeId, FactType.COMMERCIAL_FEE, dto.getCommercialFee(), effect, operator);
@@ -641,6 +694,30 @@ public class EmployeeServiceImpl implements EmployeeService {
     }
 
     @Override
+    public Map<Long, String> findStaffedDepts() {
+        // 「哪个部门下有人」按算薪口径取：员工当前部门 + 归属部门（DEPT）事实中出现过的部门（含历史生效区间，
+        // 如总监 2026-11 前的归属部门"天街地产"），保证配置页覆盖到算薪实际会用到的所有部门
+        Set<Long> deptIds = new HashSet<>();
+        List<Employee> emps = employeeMapper.selectList(new LambdaQueryWrapper<Employee>()
+            .select(Employee::getDeptId)
+            .in(Employee::getStatus, EmployeeStatus.ACTIVE, EmployeeStatus.PARTTIME)
+            .isNotNull(Employee::getDeptId));
+        emps.forEach(e -> deptIds.add(e.getDeptId()));
+        List<SalaryFact> deptFacts = salaryFactMapper.selectList(new LambdaQueryWrapper<SalaryFact>()
+            .select(SalaryFact::getValue)
+            .eq(SalaryFact::getFactType, FactType.DEPT)
+            .isNotNull(SalaryFact::getValue));
+        for (SalaryFact fact : deptFacts) {
+            try {
+                deptIds.add(Long.valueOf(fact.getValue().trim()));
+            } catch (NumberFormatException ignored) {
+                // 非部门 ID 的历史脏数据直接跳过
+            }
+        }
+        return deptPort.findDeptNames(deptIds);
+    }
+
+    @Override
     public Map<Long, List<Long>> findDeptAndChildren(Collection<Long> deptIds) {
         if (deptIds == null || deptIds.isEmpty()) {
             return Map.of();
@@ -706,6 +783,13 @@ public class EmployeeServiceImpl implements EmployeeService {
             snap.setIsPartTime(parseBoolFact(factValues.get(FactType.PARTTIME.getCode())));
             // 金额类事实
             snap.setSocialFee(parseDecimalFact(factValues.get(FactType.SOCIAL_FEE.getCode())));
+            String socialStatus = factValues.get(FactType.SOCIAL_STATUS.getCode());
+            snap.setSocialStatus(socialStatus);
+            if (SOCIAL_STATUS_EXTERNAL.equals(socialStatus)) {
+                // 统一新口径：不扣未参保 2%、个人/公司社保均为 0、不计社保业绩扣款人数。
+                snap.setSocialInsured(true);
+                snap.setSocialFee(java.math.BigDecimal.ZERO);
+            }
             snap.setCommercialFee(parseDecimalFact(factValues.get(FactType.COMMERCIAL_FEE.getCode())));
             snap.setHousingFund(parseDecimalFact(factValues.get(FactType.HOUSING_FUND.getCode())));
             snap.setDormitoryFee(parseDecimalFact(factValues.get(FactType.DORMITORY_FEE.getCode())));
@@ -1022,6 +1106,54 @@ public class EmployeeServiceImpl implements EmployeeService {
     }
 
     /**
+     * 社保三态与旧开关/金额同步变更。旧导入未传 socialStatus 时，按金额哨兵和开关推导。
+     */
+    private void changeSocialFacts(Long employeeId, EmployeeUpdateDTO dto, LocalDate effect, Long operatorId) {
+        String requested = StringUtils.isBlank(dto.getSocialStatus()) ? null : dto.getSocialStatus().trim();
+        if (requested == null && dto.getSocialInsured() == null && dto.getSocialFee() == null) {
+            return;
+        }
+        Boolean insured = dto.getSocialInsured();
+        java.math.BigDecimal fee = dto.getSocialFee();
+        if (requested == null) {
+            if (insured == null) {
+                insured = parseBool(salaryFactMapper.selectValueAt(employeeId, FactType.SOCIAL, effect));
+            }
+            if (fee == null) {
+                fee = parseDecimal(salaryFactMapper.selectValueAt(employeeId, FactType.SOCIAL_FEE, effect));
+            }
+        }
+        String status = resolveSocialStatus(requested, insured, fee);
+        changeBoolFact(employeeId, FactType.SOCIAL, !SOCIAL_STATUS_NONE.equals(status), effect, operatorId);
+        changeDecimalFact(employeeId, FactType.SOCIAL_FEE,
+            SOCIAL_STATUS_EXTERNAL.equals(status) ? java.math.BigDecimal.ZERO : fee, effect, operatorId);
+        String current = salaryFactMapper.selectValueAt(employeeId, FactType.SOCIAL_STATUS, effect);
+        if (!status.equals(current)) {
+            changeFact(employeeId, FactType.SOCIAL_STATUS, status, effect, operatorId);
+        }
+    }
+
+    /** 显式状态优先；旧调用按 (0, 0.1) 金额哨兵 → 他处已缴，其余按开关推导。 */
+    private String resolveSocialStatus(String requested, Boolean insured, java.math.BigDecimal fee) {
+        if (StringUtils.isNotBlank(requested)) {
+            return switch (requested.trim()) {
+                case SOCIAL_STATUS_COMPANY -> SOCIAL_STATUS_COMPANY;
+                case SOCIAL_STATUS_EXTERNAL -> SOCIAL_STATUS_EXTERNAL;
+                case SOCIAL_STATUS_NONE -> SOCIAL_STATUS_NONE;
+                default -> throw new ServiceException("非法社保状态：{}", requested);
+            };
+        }
+        if (isExternalSocialFee(fee)) {
+            return SOCIAL_STATUS_EXTERNAL;
+        }
+        return Boolean.TRUE.equals(insured) ? SOCIAL_STATUS_COMPANY : SOCIAL_STATUS_NONE;
+    }
+
+    private boolean isExternalSocialFee(java.math.BigDecimal fee) {
+        return fee != null && fee.signum() > 0 && fee.compareTo(EXTERNAL_SOCIAL_FEE_LIMIT) < 0;
+    }
+
+    /**
      * 布尔事实变更（新值为 null 表示本次不修改）。
      */
     private void changeBoolFact(Long employeeId, FactType type, Boolean newValue,
@@ -1167,6 +1299,25 @@ public class EmployeeServiceImpl implements EmployeeService {
             }
         }
 
+        // 社保状态（事实表当前态；旧数据未回填时按金额哨兵和开关兼容推导）
+        Map<Long, String> socialStatusFacts = new LinkedHashMap<>();
+        for (SalaryFact fact : salaryFactMapper.selectValuesAt(employeeIds, FactType.SOCIAL_STATUS, LocalDate.now())) {
+            if (StringUtils.isNotBlank(fact.getValue())) {
+                socialStatusFacts.put(fact.getEmployeeId(), fact.getValue().trim());
+            }
+        }
+        for (EmployeeVO vo : vos) {
+            String status = socialStatusFacts.get(vo.getEmployeeId());
+            if (StringUtils.isBlank(status)) {
+                status = resolveSocialStatus(null, vo.getSocialInsured(), vo.getSocialFee());
+            }
+            vo.setSocialStatus(status);
+            if (SOCIAL_STATUS_EXTERNAL.equals(status)) {
+                vo.setSocialInsured(true);
+                vo.setSocialFee(java.math.BigDecimal.ZERO);
+            }
+        }
+
         // 部门全路径名
         Set<Long> deptIds = vos.stream().map(EmployeeVO::getDeptId).filter(Objects::nonNull).collect(Collectors.toSet());
         Map<Long, String> deptNames = deptPort.findDeptFullNames(deptIds);
@@ -1227,6 +1378,18 @@ public class EmployeeServiceImpl implements EmployeeService {
         };
     }
 
+    private String displaySocialStatus(String value) {
+        if (value == null) {
+            return null;
+        }
+        return switch (value) {
+            case SOCIAL_STATUS_COMPANY -> "本公司缴纳";
+            case SOCIAL_STATUS_EXTERNAL -> "他处已缴";
+            case SOCIAL_STATUS_NONE -> "未缴纳";
+            default -> value;
+        };
+    }
+
     /**
      * MENTOR 事实值（员工 ID）→ 展示文案。
      */
@@ -1272,5 +1435,16 @@ public class EmployeeServiceImpl implements EmployeeService {
         emp.setEmployeeId(employeeId);
         emp.setSalaryQueryPassword(hash);
         employeeMapper.updateById(emp);
+    }
+
+    @Override
+    public void resetSalaryQueryPassword(Long employeeId) {
+        if (employeeId == null) {
+            throw new ServiceException("员工ID不能为空");
+        }
+        int rows = employeeMapper.clearSalaryQueryPassword(employeeId);
+        if (rows == 0) {
+            throw new ServiceException("员工不存在");
+        }
     }
 }

@@ -81,8 +81,11 @@ public class EmployeeSnapshot implements Serializable {
 
     // ==================== 社保（只有开关/标签，金额与比例在规则侧） ====================
 
-    /** 是否参保（SOCIAL 事实开关） */
+    /** 是否参保（SOCIAL 事实开关；他处已缴时由 people 域归一为 true） */
     private Boolean socialInsured;
+
+    /** 社保状态（COMPANY=本公司缴纳 / EXTERNAL=他处已缴 / NONE=未缴纳；旧快照 null 走原逻辑） */
+    private String socialStatus;
 
     /** 社保金额（SOCIAL_FEE 事实；null=用全局默认算法，仅 socialInsured=true 时生效） */
     private BigDecimal socialFee;

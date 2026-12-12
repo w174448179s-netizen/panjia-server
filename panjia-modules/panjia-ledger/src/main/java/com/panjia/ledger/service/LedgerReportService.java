@@ -1,6 +1,7 @@
 package com.panjia.ledger.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.panjia.common.datascope.PanjiaDataScopeResult;
 import com.panjia.ledger.domain.LedgerSubject;
 import com.panjia.ledger.dto.DeptAmountDTO;
 import com.panjia.ledger.dto.DeptRowDTO;
@@ -34,10 +35,14 @@ import java.util.stream.Collectors;
  * <p>
  * 口径：
  * <ul>
- *   <li>部门列 = 全部末级部门；录在非末级部门的数据单列“未分配”。</li>
+ *   <li>部门列 = 全部末级部门 + 总监所属部门（天街地产）；录在非末级部门的数据单列“未分配”。</li>
  *   <li>手工录入：生效期间与归属月相交即整笔计入（不按天折算），支出以负数展示。</li>
- *   <li>佣金收入：实收明细 ACTIVE + 实收申请 APPROVED，按明细部门（缺失时回退员工部门）汇总。</li>
- *   <li>工资：薪资格批次应发合计(gross)，按明细部门汇总，支出负数展示。</li>
+ *   <li>佣金收入：实收明细 ACTIVE + 实收申请 APPROVED，按明细部门（缺失时回退员工部门）汇总；总监个人实收业务归天街地产。</li>
+ *   <li>工资：普通员工取应发大于 0 的 gross 合计；总监工资单独成行，口径不变：底薪按管辖店组数平摊、店组提成归各组，个人业绩提成（commission_income）归天街地产，支出负数展示。</li>
+ *   <li>社保：薪酬配置 DEPT 政策 baseSocial（门店社保基数）× 该部门已配置缴社保的在职/兼职人数，另加管理层社保按管辖店组分摊，支出负数展示。</li>
+ *   <li>商业保险：DEPT 政策 commercialStandard × 当月 COMMERCIAL=true 的在职/兼职人数；总监商业保险归天街地产，支出负数展示。</li>
+ *   <li>宿舍费：当月 DORMITORY=true 员工的宿舍费合计（个人自定义金额优先，其次门店 dormStandard，再回退全局 dormitoryFee），支出负数展示。</li>
+ *   <li>宿舍收入：其他部门的宿舍支出汇总为天街地产的收入。</li>
  *   <li>父级科目只做分组不展示汇总值；底部输出合计营收/合计费用/营业利润。</li>
  * </ul>
  */
@@ -47,12 +52,14 @@ public class LedgerReportService {
 
     private static final String UNALLOCATED_NAME = "未分配（非末级部门）";
     private static final Long UNALLOCATED_ID = -1L;
+    /** 总监所属部门名称（报表单独成列，总监个人业绩/提成/商业保险归集到此） */
+    private static final String DIRECTOR_DEPT_NAME = "天街地产";
 
     private final LedgerEntryMapper entryMapper;
     private final LedgerSubjectMapper subjectMapper;
 
     @Transactional(readOnly = true)
-    public LedgerReportVO report(String period) {
+    public LedgerReportVO report(String period, PanjiaDataScopeResult scope) {
         YearMonth ym = LedgerEntryService.parsePeriod(period);
         LocalDate periodStart = ym.atDay(1);
         LocalDate periodEnd = ym.atEndOfMonth();
@@ -62,35 +69,77 @@ public class LedgerReportService {
             .collect(Collectors.toMap(LedgerSubject::getId, s -> s, (a, b) -> a));
 
         List<DeptRowDTO> depts = entryMapper.selectActiveDepts();
+        // 数据权限：仅展示权限范围内的部门列与金额（全部权限时不裁剪；仅本人时集合为空，报表为空）
+        Set<Long> allowedDeptIds = (scope == null || scope.isUnrestricted()) ? null : scope.getDeptIds();
+        if (allowedDeptIds != null) {
+            depts = depts.stream()
+                .filter(d -> allowedDeptIds.contains(d.getDeptId()))
+                .collect(Collectors.toList());
+        }
         Map<Long, DeptRowDTO> deptMap = depts.stream()
             .collect(Collectors.toMap(DeptRowDTO::getDeptId, d -> d, (a, b) -> a));
+        Long directorDeptId = depts.stream()
+            .filter(d -> d.getDeptName() != null && d.getDeptName().contains(DIRECTOR_DEPT_NAME))
+            .map(DeptRowDTO::getDeptId)
+            .findFirst()
+            .orElse(null);
 
         // 科目+部门金额（已按展示方向转换符号：支出为负）
         Map<Long, Map<Long, BigDecimal>> amounts = new HashMap<>();
         for (SubjectDeptAmountDTO row : entryMapper.sumEntriesByPeriod(periodStart, periodEnd)) {
             LedgerSubject subject = subjectMap.get(row.getSubjectId());
-            if (subject != null) {
+            if (subject != null && (LedgerSubjectService.DATA_SOURCE_MANUAL.equals(subject.getDataSource())
+                || LedgerSubjectService.DATA_SOURCE_REFERRAL.equals(subject.getDataSource()))) {
                 addAmount(amounts, subject, row.getDeptId(), row.getAmount());
             }
         }
         for (LedgerSubject subject : subjects) {
             if (LedgerSubjectService.DATA_SOURCE_RECEIVED.equals(subject.getDataSource())) {
-                for (DeptAmountDTO row : entryMapper.sumReceivedByDept(period, periodStart)) {
+                for (DeptAmountDTO row : entryMapper.sumReceivedByDept(period, periodStart, directorDeptId)) {
                     addAmount(amounts, subject, row.getDeptId(), row.getAmount());
                 }
             } else if (LedgerSubjectService.DATA_SOURCE_PAYROLL.equals(subject.getDataSource())) {
                 for (DeptAmountDTO row : entryMapper.sumPayrollGrossByDept(period, periodStart)) {
                     addAmount(amounts, subject, row.getDeptId(), row.getAmount());
                 }
+            } else if (LedgerSubjectService.DATA_SOURCE_PAYROLL_DIRECTOR.equals(subject.getDataSource())) {
+                for (DeptAmountDTO row : entryMapper.sumDirectorPayrollByDept(period, directorDeptId)) {
+                    addAmount(amounts, subject, row.getDeptId(), row.getAmount());
+                }
+            } else if (LedgerSubjectService.DATA_SOURCE_SOCIAL.equals(subject.getDataSource())) {
+                for (DeptAmountDTO row : entryMapper.sumSocialByDept(periodStart)) {
+                    addAmount(amounts, subject, row.getDeptId(), row.getAmount());
+                }
+            } else if (LedgerSubjectService.DATA_SOURCE_COMMERCIAL.equals(subject.getDataSource())) {
+                for (DeptAmountDTO row : entryMapper.sumCommercialByDept(periodStart, directorDeptId)) {
+                    addAmount(amounts, subject, row.getDeptId(), row.getAmount());
+                }
+            } else if (LedgerSubjectService.DATA_SOURCE_DORMITORY.equals(subject.getDataSource())) {
+                for (DeptAmountDTO row : entryMapper.sumDormitoryByDept(periodStart)) {
+                    addAmount(amounts, subject, row.getDeptId(), row.getAmount());
+                }
+            } else if (LedgerSubjectService.DATA_SOURCE_DORMITORY_INCOME.equals(subject.getDataSource())) {
+                addDormitoryIncome(amounts, subject, entryMapper.sumDormitoryByDept(periodStart), directorDeptId);
+            }
+        }
+        // 数据权限：剔除权限范围外部门的金额（null/非末级部门归入的"未分配"受限用户亦不展示）
+        if (allowedDeptIds != null) {
+            for (Map<Long, BigDecimal> perSubject : amounts.values()) {
+                perSubject.keySet().removeIf(k -> k == null || !allowedDeptIds.contains(k));
             }
         }
 
-        // 部门列 = 末级部门
+        // 部门列 = 末级部门 + 总监所属部门（天街地产，即使是父级也单独成列）
         List<DeptRowDTO> leafDepts = collectLeafDepts(depts);
         List<LedgerReportColumnVO> columns = leafDepts.stream()
             .map(d -> new LedgerReportColumnVO(d.getDeptId(), d.getDeptName()))
             .collect(Collectors.toList());
-        Set<Long> leafIds = leafDepts.stream().map(DeptRowDTO::getDeptId).collect(Collectors.toSet());
+        if (directorDeptId != null && columns.stream().noneMatch(c -> directorDeptId.equals(c.getDeptId()))) {
+            DeptRowDTO directorDept = deptMap.get(directorDeptId);
+            columns.add(new LedgerReportColumnVO(directorDeptId,
+                directorDept == null ? DIRECTOR_DEPT_NAME : directorDept.getDeptName()));
+        }
+        Set<Long> columnIds = columns.stream().map(LedgerReportColumnVO::getDeptId).collect(Collectors.toSet());
 
         Map<Long, Integer> deptIndex = new HashMap<>();
         for (int i = 0; i < columns.size(); i++) {
@@ -100,7 +149,7 @@ public class LedgerReportService {
         boolean hasUnallocated = amounts.values().stream()
             .flatMap(m -> m.entrySet().stream())
             .anyMatch(e -> e.getValue() != null && e.getValue().signum() != 0
-                && (e.getKey() == null || !leafIds.contains(e.getKey())));
+                && (e.getKey() == null || !columnIds.contains(e.getKey())));
         int unallocatedIndex = -1;
         if (hasUnallocated) {
             unallocatedIndex = columns.size();
@@ -151,6 +200,55 @@ public class LedgerReportService {
         return vo;
     }
 
+    /**
+     * 部门收支表金额钻取（F-031）：返回该科目/部门/月份关联的收支登记明细。
+     * <p>房租录入的是月租金，本月计入金额即原始金额（BR-005）；deptId=-1 表示“未分配”列。</p>
+     */
+    @Transactional(readOnly = true)
+    public List<com.panjia.ledger.dto.LedgerDrilldownVO> drilldown(String period, Long subjectId, Long deptId) {
+        YearMonth ym = LedgerEntryService.parsePeriod(period);
+        LocalDate periodStart = ym.atDay(1);
+        LocalDate periodEnd = ym.atEndOfMonth();
+        LedgerSubject subject = subjectMapper.selectById(subjectId);
+        if (subject == null) {
+            throw new org.dromara.common.core.exception.ServiceException("科目不存在");
+        }
+        boolean unallocated = deptId != null && deptId == UNALLOCATED_ID;
+        List<com.panjia.ledger.dto.LedgerDrilldownVO> rows = entryMapper.selectDrilldownEntries(
+            periodStart, periodEnd, subjectId, unallocated ? null : deptId);
+        if (unallocated) {
+            Set<Long> leafIds = collectLeafDepts(entryMapper.selectActiveDepts()).stream()
+                .map(DeptRowDTO::getDeptId).collect(Collectors.toSet());
+            rows = rows.stream()
+                .filter(r -> r.getDeptId() == null || !leafIds.contains(r.getDeptId()))
+                .collect(Collectors.toList());
+        }
+        Map<Long, String> deptNames = entryMapper.selectActiveDepts().stream()
+            .collect(Collectors.toMap(DeptRowDTO::getDeptId, DeptRowDTO::getDeptName, (a, b) -> a));
+        for (com.panjia.ledger.dto.LedgerDrilldownVO row : rows) {
+            row.setAmount(money(row.getAmount() == null ? BigDecimal.ZERO : row.getAmount()));
+            row.setDeptName(row.getDeptId() == null ? UNALLOCATED_NAME
+                : deptNames.getOrDefault(row.getDeptId(), String.valueOf(row.getDeptId())));
+            row.setSourceLabel(sourceLabel(row.getSourceType()));
+        }
+        return rows;
+    }
+
+    private String sourceLabel(String sourceType) {
+        if (sourceType == null) {
+            return "手工录入";
+        }
+        return switch (sourceType) {
+            case "REIMBURSE" -> "报销";
+            case "REIMBURSE_FEE" -> "报销手续费";
+            case "REIMBURSE_VOID" -> "报销作废回冲";
+            case "REFERRAL" -> "老客户推荐奖";
+            case "REFERRAL_VOID" -> "推荐奖作废回冲";
+            case "BANK_CORP_FEE" -> "对公流水手续费";
+            default -> sourceType;
+        };
+    }
+
     private List<LedgerSubject> loadSubjects() {
         return subjectMapper.selectList(
             new LambdaQueryWrapper<LedgerSubject>()
@@ -168,6 +266,25 @@ public class LedgerReportService {
             ? amount.negate() : amount;
         amounts.computeIfAbsent(subject.getId(), k -> new HashMap<>())
             .merge(deptId, signed, BigDecimal::add);
+    }
+
+    /**
+     * 宿舍收入：其他部门的宿舍支出汇总到总监所属部门（天街地产）。
+     * <p>员工宿舍费用按部门列示为支出，天街地产侧对应确认为同额收入。</p>
+     */
+    private void addDormitoryIncome(Map<Long, Map<Long, BigDecimal>> amounts, LedgerSubject subject,
+                                    List<DeptAmountDTO> dormByDept, Long directorDeptId) {
+        if (directorDeptId == null) {
+            return;
+        }
+        BigDecimal total = BigDecimal.ZERO;
+        for (DeptAmountDTO row : dormByDept) {
+            if (row.getDeptId() == null || row.getDeptId().equals(directorDeptId) || row.getAmount() == null) {
+                continue;
+            }
+            total = total.add(row.getAmount());
+        }
+        addAmount(amounts, subject, directorDeptId, total);
     }
 
     private int resolveIndex(Long deptId, Map<Long, Integer> deptIndex, int unallocatedIndex) {
@@ -342,8 +459,11 @@ public class LedgerReportService {
                 BigDecimal[] values = valueMap.getOrDefault(s.getId(), zeroArray(directionTotals.length));
                 row.setValues(toList(values));
                 row.setTotal(money(sum(values)));
-                for (int i = 0; i < directionTotals.length && i < values.length; i++) {
-                    directionTotals[i] = directionTotals[i].add(values[i]);
+                // BR-003：老客户推荐奖展示但不计入成本合计
+                if (!LedgerSubjectService.DATA_SOURCE_REFERRAL.equals(s.getDataSource())) {
+                    for (int i = 0; i < directionTotals.length && i < values.length; i++) {
+                        directionTotals[i] = directionTotals[i].add(values[i]);
+                    }
                 }
             }
             rows.add(row);

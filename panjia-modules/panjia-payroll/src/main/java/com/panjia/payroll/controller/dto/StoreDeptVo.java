@@ -11,4 +11,6 @@ import lombok.NoArgsConstructor;
 public class StoreDeptVo {
     private Long deptId;
     private String deptName;
+    /** 是否业务组（门店的子部门）；门店/根部门为 false。月度配置仅按业务组维护 */
+    private Boolean group;
 }

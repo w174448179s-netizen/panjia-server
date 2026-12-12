@@ -6,6 +6,7 @@ import cn.dev33.satoken.context.mock.SaResponseForMock;
 import cn.dev33.satoken.context.mock.SaStorageForMock;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import com.panjia.common.datascope.PanjiaDataScopeResult;
 import com.panjia.common.util.DeptScopeUtils;
 import com.panjia.commission.domain.ApplicationStatus;
 import com.panjia.commission.domain.CommissionApplication;
@@ -117,6 +118,10 @@ public class CommissionApplicationService {
     private final ApprovalPort approvalPort;
     private final ConfigService configService;
     private final DeptService deptService;
+    /** 角色数据权限解析（完全按 sys_role.data_scope） */
+    private final com.panjia.common.datascope.PanjiaDataScopeService dataScopeService;
+    /** 员工档案查询（仅本人数据权限时按登录用户解析 employeeId） */
+    private final com.panjia.contracts.port.EmployeeMainDataQueryPort employeeMainDataQueryPort;
     private final TaskExecutor taskExecutor;
     /** 实收域端口：实收自动审批通过触发结佣自动发起时，回填实收审批单留痕 */
     private final ReceivedApplyPort receivedApplyPort;
@@ -1157,6 +1162,8 @@ public class CommissionApplicationService {
         }
         // 在途新签调整（审批中/已通过未执行）尚未 supersede 事实，链上无 REVERSED 行，
         // 下面的「已调整」口径判不出来；但调整后金额会变，必须先拦下（2026-10-17 TGCF2608393000 漏拦案例）
+        // 注意：查询侧对「订单号命中」与「合同号命中且调整单无订单号」分别匹配，
+        // 同合同其它订单的订单级调整不会误拦本单（2026-11-22：7202 调整审批中误拦 7209 自动结佣）
         if (performanceQueryPort.hasInflightExpectAdjust(keys)) {
             throw new ServiceException("合同 " + contractNo
                 + " 存在审批中的新签调整单，请先完成调整审批（并联动实收）后再发起结佣");
@@ -1168,7 +1175,14 @@ public class CommissionApplicationService {
         if (!expectAdjusted) {
             return;
         }
-        boolean realAdjusted = performanceQueryPort.hasReversedChain(keys, FACT_TYPE_REAL);
+        // 实收「已调整」判定：优先看实收链上是否有 REVERSED（原有 supersede 链路）；
+        // 业绩划转场景（9 月单 10 月换人）联动建的是“正负成对”的实收新行、没有 REVERSED，
+        // 因此同时认可「adjust_id 回链调整单 + 已挂审批通过实收单」的联动行
+        boolean realAdjusted = performanceQueryPort.hasReversedChain(keys, FACT_TYPE_REAL)
+            || realFacts.stream().anyMatch(f -> f != null
+                && f.getAdjustId() != null
+                && f.getReceivedApplyId() != null
+                && "APPROVED".equals(f.getReceivedStatus()));
         if (!realAdjusted) {
             throw new ServiceException("合同 " + contractNo + " 新签有调整，请进行实收调整后发起");
         }
@@ -1671,7 +1685,8 @@ public class CommissionApplicationService {
      * 不选条件多分片查询时单合同实收被放大，按合同查询仅单分片时正常）。
      * 这里要求「结果业务键属于本分片」才接受，保证每个业务键只由一个分片返回一次。
      */
-    private Map<String, List<PerformanceContractSummaryDTO>> loadReceivedPeriodStats(Collection<String> bizKeys) {
+    private Map<String, List<PerformanceContractSummaryDTO>> loadReceivedPeriodStats(Collection<String> bizKeys,
+                                                                                   Long employeeId, Collection<Long> deptIds) {
         Map<String, List<PerformanceContractSummaryDTO>> statsByKey = new HashMap<>();
         if (bizKeys == null || bizKeys.isEmpty()) {
             return statsByKey;
@@ -1679,7 +1694,7 @@ public class CommissionApplicationService {
         for (List<String> chunk : chunkKeys(bizKeys)) {
             Set<String> chunkSet = new HashSet<>(chunk);
             for (PerformanceContractSummaryDTO pc
-                : performanceQueryPort.listDirectionalPeriodSummaries(chunk, FACT_TYPE_REAL)) {
+                : performanceQueryPort.listDirectionalPeriodSummaries(chunk, FACT_TYPE_REAL, employeeId, deptIds)) {
                 if (StringUtils.isBlank(pc.getBizKey()) || !chunkSet.contains(pc.getBizKey())) {
                     continue;
                 }
@@ -1926,10 +1941,14 @@ public class CommissionApplicationService {
                 .like(CommissionApplication::getContractNo, query.getKeyword())
                 .or().like(CommissionApplication::getOrderNo, query.getKeyword())
                 .or().like(CommissionApplication::getPropertyAddress, query.getKeyword()));
-        // 部门数据权限：业务角色（总监/店长/经纪人）限定本部门（含下级）；财务/超管不限制
-        Long effectiveDeptId = DeptScopeUtils.enforceSelfDeptScope(query.getDeptId(), deptService::selectDeptAndChildById, "结佣");
-        if (effectiveDeptId != null) {
-            wrapper.in(CommissionApplication::getDeptId, deptService.selectDeptAndChildById(effectiveDeptId));
+        // 部门数据权限：按角色数据权限；未选门店=范围内全部门店合并，选了门店=该门店及下级
+        List<Long> effectiveDeptIds = DeptScopeUtils.resolveQueryDeptIds(query.getDeptId(), deptService::selectDeptAndChildById, "结佣");
+        if (effectiveDeptIds != null) {
+            if (effectiveDeptIds.isEmpty()) {
+                wrapper.eq(CommissionApplication::getId, -1L);
+            } else {
+                wrapper.in(CommissionApplication::getDeptId, effectiveDeptIds);
+            }
         }
         wrapper.orderByDesc(CommissionApplication::getCreateTime);
         var page = applicationMapper.selectPage(pageQuery.build(), wrapper);
@@ -1958,14 +1977,14 @@ public class CommissionApplicationService {
             return PageResult.build(Collections.emptyList(), 0L);
         }
 
-        // 部门数据权限：业务角色（总监/店长/经纪人）限定本部门（含下级）；财务/超管不限制
-        Long effectiveDeptId = DeptScopeUtils.enforceSelfDeptScope(query.getDeptId(), deptService::selectDeptAndChildById, "结佣");
+        // 部门数据权限：按角色数据权限；未选门店=范围内全部门店合并，选了门店=该门店及下级
+        List<Long> effectiveDeptIds = DeptScopeUtils.resolveQueryDeptIds(query.getDeptId(), deptService::selectDeptAndChildById, "结佣");
 
         // 合同汇总跨期查询（期间过滤在行侧按申请单期间做）：实收明细归属期间（rd.period）
         // 可与发起期间错位（如 6 月实收 10 月发起，申请单期间=2026-10），若按实收期间过滤
         // 会漏掉跨期发起的单据（发起成功但审批页按期间查不到，2026-10-11 修复）
         List<PerformanceContractSummaryDTO> contracts =
-            performanceQueryPort.listContractSummaries(null, effectiveDeptId, FACT_TYPE_REAL, query.getEmployeeId(), keyword);
+            performanceQueryPort.listContractSummaries(null, effectiveDeptIds, FACT_TYPE_REAL, query.getEmployeeId(), keyword);
 
         // 申请单只取候选合同/订单相关键（双列 OR 命中），分块查后按 id 倒序重排。
         // 旧实现对 pj_commission_application 全表 selectList（未选期间时把全部历史单据拉回内存），
@@ -1997,7 +2016,7 @@ public class CommissionApplicationService {
         // 晚于最后一张单的到账继续累计到该单（审批锁定不再冻结实收展示）。
         // 一次批量取全部键的逐期实收，避免逐单回表；分片结果按业务键归组（跨片重复已剔除）
         Map<String, List<PerformanceContractSummaryDTO>> receivedStatsByKey =
-            loadReceivedPeriodStats(contractKeys);
+            loadReceivedPeriodStats(contractKeys, query.getEmployeeId(), effectiveDeptIds);
         // 补收识别（2026-11-03，7.6）：补收月从归属切片中剔除，补收金额不并入任何结佣单
         ReceivedSplit split = splitReceivedBySupplement(receivedStatsByKey, contractKeys);
         // 补收行展示需要合同快照（合同号/订单号/类型/房源/签约时间），按归一业务键取一份
@@ -2008,7 +2027,23 @@ public class CommissionApplicationService {
                 contractByBizKey.putIfAbsent(k, c);
             }
         }
-        // 同时按 contractNo 和 orderNo 建索引，支持一手房/房产金融/家装荐客以订单号为准
+        // 订单/合同 → 业务类型：用于按每个单据自身的归一业务键归属实收，
+        // 尤其同合同下「二手合同衍生金融单」跨业务类型共享合同号时，避免把金融单的窗口
+        // 算到二手行上（或反之）
+        Map<String, String> bizTypeByOrderNo = new HashMap<>();
+        Map<String, String> bizTypeByContractNo = new HashMap<>();
+        for (PerformanceContractSummaryDTO c : contracts) {
+            if (StringUtils.isBlank(c.getBizType())) {
+                continue;
+            }
+            if (StringUtils.isNotBlank(c.getOrderNo())) {
+                bizTypeByOrderNo.putIfAbsent(c.getOrderNo(), c.getBizType());
+            }
+            if (StringUtils.isNotBlank(c.getContractNo())) {
+                bizTypeByContractNo.putIfAbsent(c.getContractNo(), c.getBizType());
+            }
+        }
+
         // 单据按业务键分组（一个合同/订单可有多张单：按新签归属月拆单后，同一合同每月一张）。
         // 退单冲减单（TD 前缀）不优先，仅在该键下无正常单时兜底，保证「原单 + 退单冲减单」并存时
         // 合同行仍绑定原单不张冠李戴
@@ -2040,7 +2075,7 @@ public class CommissionApplicationService {
             .collect(Collectors.toSet())) {
             Map<String, PerformanceContractSummaryDTO> byKey = new HashMap<>();
             for (PerformanceContractSummaryDTO pc : performanceQueryPort.listContractSummaries(
-                p, effectiveDeptId, FACT_TYPE_REAL, query.getEmployeeId(), keyword)) {
+                p, effectiveDeptIds, FACT_TYPE_REAL, query.getEmployeeId(), keyword)) {
                 if (StringUtils.isNotBlank(pc.getOrderNo())) {
                     byKey.putIfAbsent(pc.getOrderNo(), pc);
                 }
@@ -2077,11 +2112,13 @@ public class CommissionApplicationService {
             refundedKeys = performanceQueryPort.findRefundedBizKeys(refundBizKeys);
         }
 
-        // 按员工筛选时：新签/结佣业绩均按「本单该员工明细」口径展示。
-        // 不用申请单合同全量快照（会把同合同其他业绩人金额算进来），
-        // 也不用跨期员工合计（会把后续期间退单负数提前抵扣到本期行，同合同多张单还会重复累计）
-        Map<Long, BigDecimal> empItemAmountMap = new HashMap<>();
-        if (query.getEmployeeId() != null) {
+        // 按员工或门店筛选时：新签/结佣业绩均按「本单符合筛选条件的明细」口径展示。
+        // 不用申请单合同全量快照（会把同合同其他业绩人/门店金额算进来），
+        // 也不用跨期合计（会把后续期间退单负数提前抵扣到本期行，同合同多张单还会重复累计）
+        Map<Long, BigDecimal> scopedItemAmountMap = new HashMap<>();
+        Map<Long, Long> scopedItemCountMap = new HashMap<>();
+        boolean noneDeptVisible = effectiveDeptIds != null && effectiveDeptIds.isEmpty();
+        if (query.getEmployeeId() != null || effectiveDeptIds != null) {
             List<Long> appIds = applications.stream()
                 .map(CommissionApplication::getId)
                 .filter(Objects::nonNull)
@@ -2092,12 +2129,14 @@ public class CommissionApplicationService {
                 for (CommissionItem item : itemMapper.selectList(new LambdaQueryWrapper<CommissionItem>()
                     .select(CommissionItem::getApplicationId, CommissionItem::getAmount)
                     .in(CommissionItem::getApplicationId, chunk)
-                    .eq(CommissionItem::getEmployeeId, query.getEmployeeId())
+                    .eq(query.getEmployeeId() != null, CommissionItem::getEmployeeId, query.getEmployeeId())
+                    .in(effectiveDeptIds != null && !noneDeptVisible, CommissionItem::getDeptId, effectiveDeptIds)
+                    .eq(noneDeptVisible, CommissionItem::getId, -1L)
                     .ne(CommissionItem::getStatus, ItemStatus.REVERSED))) {
-                    if (item.getAmount() == null) {
-                        continue;
+                    scopedItemCountMap.merge(item.getApplicationId(), 1L, Long::sum);
+                    if (item.getAmount() != null) {
+                        scopedItemAmountMap.merge(item.getApplicationId(), item.getAmount(), BigDecimal::add);
                     }
-                    empItemAmountMap.merge(item.getApplicationId(), item.getAmount(), BigDecimal::add);
                 }
             }
         }
@@ -2119,7 +2158,15 @@ public class CommissionApplicationService {
             if (rowApps.isEmpty() && StringUtils.isNotBlank(c.getContractNo())) {
                 List<CommissionApplication> byContract = appsByKey.get(c.getContractNo());
                 if (byContract != null) {
-                    rowApps.addAll(byContract);
+                    // 同合同多订单：订单行只挂本订单单据或无订单号的历史合同级单据，
+                    // 禁止把同合同其它订单的单据挂到本行（2026-11-22 合同 100016183366 案例）
+                    for (CommissionApplication app : byContract) {
+                        if (StringUtils.isBlank(c.getOrderNo())
+                            || StringUtils.isBlank(app.getOrderNo())
+                            || c.getOrderNo().equals(app.getOrderNo())) {
+                            rowApps.add(app);
+                        }
+                    }
                 }
             }
             // 实收审批通过后系统自动生成结佣草稿单，无申请单的合同不在结佣明细展示
@@ -2129,8 +2176,25 @@ public class CommissionApplicationService {
             // 实收按到账月切片归属（见 attributeReceivedByApp）：每张单只取自己窗口内的到账，
             // 同键多张同向单互不重叠；锁定单继续吸收后续到账
             String rowBizKey = summaryBizKey(c);
+            List<CommissionApplication> attributionApps = appsByKey.getOrDefault(rowBizKey, rowApps);
+            // 按每个单据自身的归一业务键收敛归属窗口：同合同跨业务类型（二手合同衍生金融单）时，
+            // 合同键下会混入其它业务类型的单据，不能参与本业务键的实收到账归属
+            List<CommissionApplication> sameKeyApps = new ArrayList<>(attributionApps.size());
+            for (CommissionApplication app : attributionApps) {
+                String appBizType = StringUtils.isNotBlank(app.getOrderNo())
+                    ? bizTypeByOrderNo.get(app.getOrderNo())
+                    : bizTypeByContractNo.get(app.getContractNo());
+                if (rowBizKey.equals(normalizedBizKey(appBizType, app.getOrderNo(), app.getContractNo()))) {
+                    sameKeyApps.add(app);
+                }
+            }
+            if (!sameKeyApps.isEmpty()) {
+                attributionApps = sameKeyApps;
+            }
             Map<Long, BigDecimal[]> attributedReceived = attributeReceivedByApp(
-                appsByKey.getOrDefault(rowBizKey, rowApps), split.statsForAttribution().get(rowBizKey));
+                attributionApps, split.statsForAttribution().get(rowBizKey));
+            // 同键存在活跃负向单时，负向实收归属负向单，正向行不展示净额，避免重复
+            boolean hasNegativeApp = hasActiveNegativeApp(attributionApps);
             Set<Long> seenAppIds = new HashSet<>();
             for (CommissionApplication app : rowApps) {
                 if (app.getStatus() == null || (app.getId() != null && !seenAppIds.add(app.getId()))) {
@@ -2181,6 +2245,14 @@ public class CommissionApplicationService {
                         ? byKey.get(c.getOrderNo()) : null;
                     if (ps == null && StringUtils.isNotBlank(c.getContractNo())) {
                         ps = byKey.get(c.getContractNo());
+                        // 同合同不同订单（如二手合同衍生金融单）不得跨单借用期间汇总：
+                        // 否则行订单号会被替换成另一订单号，详情按「合同号+订单号」AND 查不到本单
+                        // （2026-12-02 合同 100012457752：二手单 11408920 借到金融单 240923153127400604104 汇总）
+                        if (ps != null && StringUtils.isNotBlank(app.getOrderNo())
+                            && StringUtils.isNotBlank(ps.getOrderNo())
+                            && !ps.getOrderNo().equals(app.getOrderNo())) {
+                            ps = null;
+                        }
                     }
                     if (ps != null) {
                         rowC = ps;
@@ -2197,6 +2269,15 @@ public class CommissionApplicationService {
                 BigDecimal mergedReceived = receivedAttr == null ? BigDecimal.ZERO : receivedAttr[0];
                 BigDecimal mergedOriginal = receivedAttr == null ? BigDecimal.ZERO : receivedAttr[1];
                 vo.setReceivedAmount(mergedReceived);
+                // 无负向结佣单时，负向实收按同一到账归属规则挂到正向单上，仅用于展示正/负/净额；
+                // receivedAmount 与审批校验口径不变
+                if (!hasNegativeApp && receivedAttr != null
+                    && (app.getTotalAmount() == null || app.getTotalAmount().signum() >= 0)) {
+                    BigDecimal displayNegative = receivedAttr[2] == null ? BigDecimal.ZERO : receivedAttr[2];
+                    vo.setReceivedPositiveAmount(mergedReceived);
+                    vo.setReceivedNegativeAmount(displayNegative);
+                    vo.setReceivedNetAmount(mergedReceived.add(displayNegative));
+                }
                 if (mergedOriginal.compareTo(mergedReceived) != 0) {
                     vo.setReceivedAmountAdjusted(true);
                     vo.setOriginalReceivedAmount(mergedOriginal);
@@ -2204,17 +2285,18 @@ public class CommissionApplicationService {
                     vo.setReceivedAmountAdjusted(false);
                     vo.setOriginalReceivedAmount(null);
                 }
-                // 按员工筛选时：新签/结佣业绩同源为本单该员工明细合计，逐行一致且汇总自然相等；
+                // 按员工或门店筛选时：新签/结佣业绩同源为本单符合筛选条件的明细合计，逐行一致且汇总自然相等；
                 // 单内调整/退单行保留各自正负值，不再被跨期汇总抵消
-                if (query.getEmployeeId() != null) {
-                    BigDecimal empAmt = app.getId() == null ? BigDecimal.ZERO
-                        : empItemAmountMap.getOrDefault(app.getId(), BigDecimal.ZERO);
+                if (query.getEmployeeId() != null || effectiveDeptIds != null) {
+                    BigDecimal scopedAmt = app.getId() == null ? BigDecimal.ZERO
+                        : scopedItemAmountMap.getOrDefault(app.getId(), BigDecimal.ZERO);
                     BigDecimal factor = conversionFactorPort.factorOf(factorMap, c.getBizType());
-                    vo.setAmount(empAmt);
-                    vo.setConvertedAmount(conversionFactorPort.convert(empAmt, factor));
-                    vo.setExpectedAmount(empAmt);
-                    vo.setExpectedConvertedAmount(conversionFactorPort.convert(empAmt, factor));
-                    // 员工口径下不存在「合同值→员工值」调整箭头
+                    vo.setAmount(scopedAmt);
+                    vo.setConvertedAmount(conversionFactorPort.convert(scopedAmt, factor));
+                    vo.setExpectedAmount(scopedAmt);
+                    vo.setExpectedConvertedAmount(conversionFactorPort.convert(scopedAmt, factor));
+                    vo.setDetailCount(app.getId() == null ? 0L : scopedItemCountMap.getOrDefault(app.getId(), 0L));
+                    // 员工/门店口径下不存在「合同值→筛选值」调整箭头
                     vo.setExpectedAdjusted(false);
                     vo.setOriginalExpectedAmount(null);
                     vo.setOriginalExpectedConvertedAmount(null);
@@ -2360,6 +2442,15 @@ public class CommissionApplicationService {
         summary.put("totalExpectedAmount", summaryExpectedAmount);
         summary.put("totalExpectedConvertedAmount", summaryExpectedConvertedAmount);
         summary.put("totalReceivedAmount", summaryReceivedAmount);
+        summary.put("totalReceivedNegativeAmount", all.stream()
+            .map(r -> r.getReceivedNegativeAmount() != null ? r.getReceivedNegativeAmount() : BigDecimal.ZERO)
+            .reduce(BigDecimal.ZERO, BigDecimal::add));
+        // 实收净额合计：有正/负/净额的行取净额，其余取自身实收，避免重复累加
+        summary.put("totalReceivedNetAmount", all.stream()
+            .map(r -> r.getReceivedNetAmount() != null
+                ? r.getReceivedNetAmount()
+                : (r.getReceivedAmount() != null ? r.getReceivedAmount() : BigDecimal.ZERO))
+            .reduce(BigDecimal.ZERO, BigDecimal::add));
         result.setSummary(summary);
         return result;
     }
@@ -2380,12 +2471,12 @@ public class CommissionApplicationService {
         }
 
         // 部门数据权限
-        Long effectiveDeptId = DeptScopeUtils.enforceSelfDeptScope(query.getDeptId(), deptService::selectDeptAndChildById, "结佣");
+        List<Long> effectiveDeptIds = DeptScopeUtils.resolveQueryDeptIds(query.getDeptId(), deptService::selectDeptAndChildById, "结佣");
 
         // 实收审批通过的审批单行（订单维度，一行=一张审批单；展示字段取审批单快照）
         String bizType = StringUtils.trimToNull(query.getBizType());
         List<PerformanceContractSummaryDTO> contracts =
-            performanceQueryPort.listApprovedApplies(effectiveDeptId, query.getEmployeeId(), keyword, bizType,
+            performanceQueryPort.listApprovedApplies(effectiveDeptIds, query.getEmployeeId(), keyword, bizType,
                 query.getRefundFilter());
 
         // 发起候选按「事实级增量」判定（2026-10-24 定稿）：不再按合同/订单整体隐藏。
@@ -2428,7 +2519,7 @@ public class CommissionApplicationService {
 
         // 一次取全部候选键的逐期实收：发起页实收与结佣列表/详情共用同一口径（跨片重复已剔除）
         Map<String, List<PerformanceContractSummaryDTO>> receivedStatsByKey =
-            loadReceivedPeriodStats(expectKeys);
+            loadReceivedPeriodStats(expectKeys, query.getEmployeeId(), effectiveDeptIds);
         // 补收月不并入待发起行的实收（与结佣列表口径一致）
         ReceivedSplit availableSplit = splitReceivedBySupplement(receivedStatsByKey, expectKeys);
 
@@ -2455,8 +2546,16 @@ public class CommissionApplicationService {
             List<PerformanceContractSummaryDTO> group = entry.getValue();
             PerformanceContractSummaryDTO c = group.get(0);
             Map<String, PerformanceContractSummaryDTO> byPeriod = unsettledByKey.get(entry.getKey());
-            if (byPeriod == null) {
-                byPeriod = unsettledByKey.get(c.getContractNo());
+            if (byPeriod == null && StringUtils.isNotBlank(c.getContractNo())) {
+                // 订单行自身无未结佣新签时才考虑合同键退化，且仅当合同键分组确为「合同级事实」
+                // （新签事实 order_no 为空或误填合同号的历史脏数据）才允许；同合同多订单下
+                // 其它订单的新签事实（order_no 为具体订单）不得借给本行，避免已结佣订单重复成行、
+                // 金额串单（2026-11-22 合同 100016183366 案例）
+                Map<String, PerformanceContractSummaryDTO> byContract = unsettledByKey.get(c.getContractNo());
+                if (byContract != null && byContract.values().stream().allMatch(u ->
+                    StringUtils.isBlank(u.getOrderNo()) || c.getContractNo().equals(u.getOrderNo()))) {
+                    byPeriod = byContract;
+                }
             }
             if (byPeriod == null) {
                 continue;
@@ -2475,17 +2574,21 @@ public class CommissionApplicationService {
             }
             String statKey = summaryBizKey(c);
             List<PerformanceContractSummaryDTO> stats = availableSplit.statsForAttribution().get(statKey);
-            if (stats == null && StringUtils.isNotBlank(c.getContractNo())) {
-                stats = availableSplit.statsForAttribution().get(c.getContractNo());
-            }
             List<CommissionApplication> existingApps = existingAppsByKey.get(statKey);
-            if (existingApps == null && StringUtils.isNotBlank(c.getContractNo())) {
-                existingApps = existingAppsByKey.get(c.getContractNo());
+            // 只有无订单号的历史合同级行才退化到合同键；有订单号的行只认本订单键，
+            // 避免用同合同其它订单的在途单据计算本行实收到账窗口（2026-11-22 合同 100016183366 案例）
+            if (StringUtils.isBlank(c.getOrderNo())) {
+                if (stats == null && StringUtils.isNotBlank(c.getContractNo())) {
+                    stats = availableSplit.statsForAttribution().get(c.getContractNo());
+                }
+                if (existingApps == null && StringUtils.isNotBlank(c.getContractNo())) {
+                    existingApps = existingAppsByKey.get(c.getContractNo());
+                }
             }
             BigDecimal factor = conversionFactorPort.factorOf(factorMap, c.getBizType());
             List<String> supplementPeriods = supplementPeriodsOf(availableSplit.supplementKeyPeriods(), statKey);
-            addAvailableRow(all, c, pos, stats, existingApps, factor, supplementPeriods);
-            addAvailableRow(all, c, neg, stats, existingApps, factor, supplementPeriods);
+            addAvailableRow(all, c, pos, stats, existingApps, factor, supplementPeriods, neg.isEmpty());
+            addAvailableRow(all, c, neg, stats, existingApps, factor, supplementPeriods, false);
         }
 
         int total = all.size();
@@ -2526,6 +2629,15 @@ public class CommissionApplicationService {
             .reduce(BigDecimal.ZERO, BigDecimal::add));
         summary.put("totalReceivedAmount", all.stream()
             .map(r -> r.getReceivedAmount() != null ? r.getReceivedAmount() : BigDecimal.ZERO)
+            .reduce(BigDecimal.ZERO, BigDecimal::add));
+        summary.put("totalReceivedNegativeAmount", all.stream()
+            .map(r -> r.getReceivedNegativeAmount() != null ? r.getReceivedNegativeAmount() : BigDecimal.ZERO)
+            .reduce(BigDecimal.ZERO, BigDecimal::add));
+        // 净额合计：有正/负/净额的行取净额，负向行取自身实收，避免与净额行重复
+        summary.put("totalReceivedNetAmount", all.stream()
+            .map(r -> r.getReceivedNetAmount() != null
+                ? r.getReceivedNetAmount()
+                : (r.getReceivedAmount() != null ? r.getReceivedAmount() : BigDecimal.ZERO))
             .reduce(BigDecimal.ZERO, BigDecimal::add));
         result.setSummary(summary);
         return result;
@@ -2658,10 +2770,21 @@ public class CommissionApplicationService {
      */
     private void addAvailableRow(List<CommissionContractVo> all, PerformanceContractSummaryDTO c, DirectionAgg agg,
                                  List<PerformanceContractSummaryDTO> stats, List<CommissionApplication> existingApps,
-                                 BigDecimal factor, List<String> supplementPeriods) {
+                                 BigDecimal factor, List<String> supplementPeriods, boolean showNet) {
         if (agg.isEmpty() || agg.amount.signum() == 0) {
             return;
         }
+        boolean hasNegativeApp = false;
+        if (existingApps != null) {
+            for (CommissionApplication app : existingApps) {
+                if (app.getTotalAmount() != null && app.getTotalAmount().signum() < 0) {
+                    hasNegativeApp = true;
+                    break;
+                }
+            }
+        }
+        // 同键已有负向结佣单时，负向实收可能已归属该单，正向行不再挂净额，避免重复展示
+        boolean netVisible = showNet && !agg.negative && !hasNegativeApp;
         String minPeriod = agg.periods.stream().min(String::compareTo).orElse(null);
         String nextPeriod = null;
         boolean lowerUnbounded = true;
@@ -2681,6 +2804,8 @@ public class CommissionApplicationService {
         }
         BigDecimal receivedSum = BigDecimal.ZERO;
         BigDecimal originalSum = BigDecimal.ZERO;
+        BigDecimal positiveSum = BigDecimal.ZERO;
+        BigDecimal negativeSum = BigDecimal.ZERO;
         if (stats != null && minPeriod != null) {
             for (PerformanceContractSummaryDTO s : stats) {
                 String p = StringUtils.trimToNull(s.getPeriod());
@@ -2699,6 +2824,14 @@ public class CommissionApplicationService {
                 if (orig != null) {
                     originalSum = originalSum.add(orig);
                 }
+                if (netVisible) {
+                    if (s.getReceivedPositiveAmount() != null) {
+                        positiveSum = positiveSum.add(s.getReceivedPositiveAmount());
+                    }
+                    if (s.getReceivedNegativeAmount() != null) {
+                        negativeSum = negativeSum.add(s.getReceivedNegativeAmount());
+                    }
+                }
             }
         }
         CommissionContractVo row = toAvailableContractVO(c, factor);
@@ -2712,7 +2845,13 @@ public class CommissionApplicationService {
         row.setDetailCount(agg.detailCount);
         row.setEmployeeCount((long) agg.employeeKeys.size());
         row.setReceivedAmount(receivedSum);
-        // 实收归属窗口/方向随行下发：前端详情弹窗按同一窗口 + 同方向取明细，保证与行值一致
+        if (netVisible) {
+            row.setReceivedPositiveAmount(positiveSum);
+            row.setReceivedNegativeAmount(negativeSum);
+            row.setReceivedNetAmount(positiveSum.add(negativeSum));
+        }
+        // 实收归属窗口/方向随行下发：前端详情弹窗按同一窗口取明细；
+        // 无负向新签行时另下发正/负/净额，详情正负分列展示
         row.setReceivedWindowStart(lowerUnbounded ? null : minPeriod);
         row.setReceivedWindowEnd(nextPeriod);
         row.setReceivedDirection(agg.negative ? "NEG" : "POS");
@@ -2798,7 +2937,7 @@ public class CommissionApplicationService {
      * 一手房/房产金融/家装荐客订单号优先、合同号兜底；其余合同号优先、订单号兜底。
      */
     private static String normalizedBizKey(String bizType, String orderNo, String contractNo) {
-        boolean orderFirst = "一手房".equals(bizType) || "房产金融".equals(bizType) || "家装荐客".equals(bizType);
+        boolean orderFirst = "一手房".equals(bizType) || "房产金融".equals(bizType) || "家装荐客".equals(bizType) || "金融".equals(bizType);
         if (orderFirst) {
             return StringUtils.isNotBlank(orderNo) ? orderNo : contractNo;
         }
@@ -2806,11 +2945,32 @@ public class CommissionApplicationService {
     }
 
     /**
+     * 同业务键是否存在活跃（审批中/已通过/已锁定）的负向结佣单。
+     */
+    private static boolean hasActiveNegativeApp(List<CommissionApplication> apps) {
+        if (apps == null) {
+            return false;
+        }
+        for (CommissionApplication app : apps) {
+            if (app.getStatus() == null || app.getTotalAmount() == null
+                || app.getStatus() == ApplicationStatus.REJECTED || app.getStatus() == ApplicationStatus.CANCELLED) {
+                continue;
+            }
+            if (app.getTotalAmount().signum() < 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * 实收按到账月归属结佣单（同业务键、同方向）：
      * 每笔有效实收归属「期间不晚于实收月」的最晚一张同向单；早于全部同向单归属最早一张；
      * 晚于全部同向单归属最后一张（锁定单继续吸收后续到账）。各单份额互不重叠。
+     * <p>
+     * 无负向结佣单时，负向实收按同一归属规则挂到正向单上（仅展示用，不并入 receivedAmount）。
      *
-     * @return appId → [实收合计, 链原值合计]
+     * @return appId → [实收合计, 链原值合计, 展示用负向实收]
      */
     private Map<Long, BigDecimal[]> attributeReceivedByApp(List<CommissionApplication> appsForKey,
                                                            List<PerformanceContractSummaryDTO> periodStats) {
@@ -2832,6 +2992,7 @@ public class CommissionApplicationService {
             .thenComparing(a -> a.getId() == null ? 0L : a.getId());
         posApps.sort(order);
         negApps.sort(order);
+        boolean displayNegativeOnPositive = negApps.isEmpty();
         for (PerformanceContractSummaryDTO stat : periodStats) {
             String statPeriod = StringUtils.trimToNull(stat.getPeriod());
             if (statPeriod == null) {
@@ -2842,8 +3003,12 @@ public class CommissionApplicationService {
                     stat.getReceivedPositiveAmount(), stat.getReceivedOriginalPositiveAmount());
             }
             if (stat.getReceivedNegativeAmount() != null && stat.getReceivedNegativeAmount().signum() != 0) {
-                assignReceived(result, negApps, statPeriod,
-                    stat.getReceivedNegativeAmount(), stat.getReceivedOriginalNegativeAmount());
+                if (displayNegativeOnPositive) {
+                    assignDisplayNegative(result, posApps, statPeriod, stat.getReceivedNegativeAmount());
+                } else {
+                    assignReceived(result, negApps, statPeriod,
+                        stat.getReceivedNegativeAmount(), stat.getReceivedOriginalNegativeAmount());
+                }
             }
         }
         return result;
@@ -2856,9 +3021,21 @@ public class CommissionApplicationService {
             return;
         }
         BigDecimal[] slot = result.computeIfAbsent(target.getId(),
-            k -> new BigDecimal[]{BigDecimal.ZERO, BigDecimal.ZERO});
+            k -> new BigDecimal[]{BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO});
         slot[0] = slot[0].add(received);
         slot[1] = slot[1].add(original == null ? received : original);
+    }
+
+    /** 无负向单时，把负向实收按同归属规则挂到正向单，仅累加展示位。 */
+    private void assignDisplayNegative(Map<Long, BigDecimal[]> result, List<CommissionApplication> apps,
+                                       String statPeriod, BigDecimal received) {
+        CommissionApplication target = pickReceivedApp(apps, statPeriod);
+        if (target == null) {
+            return;
+        }
+        BigDecimal[] slot = result.computeIfAbsent(target.getId(),
+            k -> new BigDecimal[]{BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO});
+        slot[2] = slot[2].add(received);
     }
 
     /** 取期间不晚于实收月的最晚一张；没有则取最早一张。 */
@@ -3228,20 +3405,69 @@ public class CommissionApplicationService {
     }
 
     public CommissionItem getItem(Long itemId) {
-        return itemMapper.selectById(itemId);
+        CommissionItem item = itemMapper.selectById(itemId);
+        if (item == null) {
+            return null;
+        }
+        PanjiaDataScopeResult scope = dataScopeService.resolve();
+        if (scope.isUnrestricted()) {
+            return item;
+        }
+        if (scope.isSelfOnly()) {
+            Long selfEmployeeId = resolveCurrentEmployeeId();
+            if (selfEmployeeId == null || !selfEmployeeId.equals(item.getEmployeeId())) {
+                throw new ServiceException("无权查看该结佣明细");
+            }
+            return item;
+        }
+        if (item.getDeptId() == null || !scope.allowedDeptIdList().contains(item.getDeptId())) {
+            throw new ServiceException("无权查看该结佣明细");
+        }
+        return item;
     }
 
     public PageResult<CommissionItem> listItems(com.panjia.commission.domain.bo.CommissionItemBo query, PageQuery pageQuery) {
+        // 数据权限完全按角色 data_scope：全部→不限；部门范围→角色部门集合；仅本人→本人
+        PanjiaDataScopeResult scope = dataScopeService.resolve();
         LambdaQueryWrapper<CommissionItem> wrapper = new LambdaQueryWrapper<>();
         wrapper.eq(StringUtils.isNotBlank(query.getPeriod()), CommissionItem::getPeriod, query.getPeriod())
             .eq(query.getEmployeeId() != null, CommissionItem::getEmployeeId, query.getEmployeeId())
-            .eq(query.getDeptId() != null, CommissionItem::getDeptId, query.getDeptId())
             .eq(StringUtils.isNotBlank(query.getStatus()), CommissionItem::getStatus,
                 ItemStatus.fromCode(query.getStatus()))
-            .eq(query.getApplicationId() != null, CommissionItem::getApplicationId, query.getApplicationId())
-            .orderByDesc(CommissionItem::getCreateTime);
+            .eq(query.getApplicationId() != null, CommissionItem::getApplicationId, query.getApplicationId());
+        if (scope.isSelfOnly()) {
+            Long selfEmployeeId = resolveCurrentEmployeeId();
+            if (selfEmployeeId == null) {
+                return PageResult.build(List.of(), 0L);
+            }
+            wrapper.eq(CommissionItem::getEmployeeId, selfEmployeeId);
+        } else {
+            List<Long> deptIds = DeptScopeUtils.resolveQueryDeptIds(
+                query.getDeptId(), deptService::selectDeptAndChildById, "结佣明细");
+            if (deptIds != null) {
+                if (deptIds.isEmpty()) {
+                    return PageResult.build(List.of(), 0L);
+                }
+                wrapper.in(CommissionItem::getDeptId, deptIds);
+            }
+        }
+        wrapper.orderByDesc(CommissionItem::getCreateTime);
         var page = itemMapper.selectPage(pageQuery.build(), wrapper);
         return PageResult.build(page.getRecords(), page.getTotal());
+    }
+
+    /** 当前登录用户对应的员工档案 ID（仅本人数据权限用） */
+    private Long resolveCurrentEmployeeId() {
+        try {
+            Long userId = LoginHelper.getUserId();
+            if (userId == null) {
+                return null;
+            }
+            com.panjia.contracts.dto.EmployeeMainDataDTO emp = employeeMainDataQueryPort.getByUserId(userId);
+            return emp == null ? null : emp.getEmployeeId();
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     public PageResult<CommissionConsumeLog> listConsumeLogs(com.panjia.commission.domain.bo.CommissionConsumeLogBo query,
@@ -3585,6 +3811,11 @@ public class CommissionApplicationService {
      * 退款、8 月 +165 待审会合计成 +165，与本期 -701.26 的负新签比较必然判为「退款到账不足」，
      * 导致负向结佣单永远发不出去（2026-11-03 本地 TGCF2606071055 复现）。
      * 同样，未审批通过的实收行不计入（只有已 APPROVED 或导入即确认的行算到账）。
+     * <p>
+     * 业绩冲正扣减（MANUAL_OFFSET）例外：该操作生成的是「负数新签事实」，实收侧则通过
+     * supersede 把原正向行同额调低（不会产生负向实收行）。因此这类负数事实不能按退单口径
+     * 要求负向实收到账，而应从正向新签基数中直接扣除后再与正向实收比较，否则冲正扣减后
+     * 永远提示「退款到账不足」或「实收小于新签」而无法结佣。
      *
      * @param itemFacts     本次待结佣新签事实
      * @param receivedFacts 该订单/合同 ACTIVE 实收事实
@@ -3595,6 +3826,7 @@ public class CommissionApplicationService {
                                             String bizKey) {
         BigDecimal positiveExpect = BigDecimal.ZERO;
         BigDecimal negativeExpect = BigDecimal.ZERO;
+        BigDecimal manualOffsetDeduction = BigDecimal.ZERO;
         for (PerformanceFactSummaryDTO fact : itemFacts) {
             if (fact.getAmount() == null) {
                 continue;
@@ -3602,9 +3834,15 @@ public class CommissionApplicationService {
             if (fact.getAmount().signum() > 0) {
                 positiveExpect = positiveExpect.add(fact.getAmount());
             } else if (fact.getAmount().signum() < 0) {
-                negativeExpect = negativeExpect.add(fact.getAmount());
+                if (isManualOffsetDeduction(fact)) {
+                    manualOffsetDeduction = manualOffsetDeduction.add(fact.getAmount().abs());
+                } else {
+                    negativeExpect = negativeExpect.add(fact.getAmount());
+                }
             }
         }
+        // 冲正扣减已由实收联动同额下调正向实收，故等价于把正向新签基数同步调低
+        BigDecimal effectivePositiveExpect = positiveExpect.subtract(manualOffsetDeduction);
         BigDecimal positiveReceived = BigDecimal.ZERO;
         BigDecimal negativeReceived = BigDecimal.ZERO;
         for (PerformanceFactSummaryDTO fact : receivedFacts) {
@@ -3621,16 +3859,29 @@ public class CommissionApplicationService {
                 negativeReceived = negativeReceived.add(fact.getAmount());
             }
         }
-        if (positiveExpect.signum() > 0 && positiveReceived.compareTo(positiveExpect) < 0) {
+        if (effectivePositiveExpect.signum() > 0 && positiveReceived.compareTo(effectivePositiveExpect) < 0) {
             throw new ServiceException("合同/订单 " + bizKey + " 实收合计 " + positiveReceived.toPlainString()
-                + " 小于待结佣新签合计 " + positiveExpect.toPlainString()
+                + " 小于待结佣新签合计 " + effectivePositiveExpect.toPlainString()
                 + "，暂不能发起结佣（实收到账覆盖新签后方可结佣）");
         }
         if (negativeExpect.signum() < 0 && negativeReceived.compareTo(negativeExpect) > 0) {
             throw new ServiceException("合同/订单 " + bizKey + " 退款到账合计 " + negativeReceived.toPlainString()
                 + " 未达到待冲减新签合计 " + negativeExpect.toPlainString()
-                + "，暂不能发起结佣（退款到账后方可冲减佣金）");
+                + "，暂不能发起结佣（退款到账后方可结佣）");
         }
+    }
+
+    /**
+     * 是否为业绩冲正扣减（MANUAL_OFFSET）生成的负数新签事实。
+     * <p>
+     * 该事实由冲正执行端以源事实 source_key 追加 {@code |MANUAL-OFFSET-} 标记生成；
+     * 实收侧同步走 supersede 下调正向行，不会产生负向实收事实。
+     */
+    private boolean isManualOffsetDeduction(PerformanceFactSummaryDTO fact) {
+        return fact.getAmount() != null
+            && fact.getAmount().signum() < 0
+            && fact.getSourceKey() != null
+            && fact.getSourceKey().contains("|MANUAL-OFFSET-");
     }
 
     private Set<String> currentRoles() {
