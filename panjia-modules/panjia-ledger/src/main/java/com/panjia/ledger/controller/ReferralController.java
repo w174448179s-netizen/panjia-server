@@ -4,6 +4,7 @@ import cn.dev33.satoken.annotation.SaCheckPermission;
 import com.panjia.common.datascope.PanjiaDataScopeService;
 import com.panjia.ledger.dto.ReimbursePayAccountBo;
 import com.panjia.ledger.dto.ReimbursePayAccountVO;
+import com.panjia.ledger.dto.MyPayeeCardVO;
 import com.panjia.ledger.dto.ReferralApplyVO;
 import com.panjia.ledger.dto.ReferralContractCheckVO;
 import com.panjia.ledger.dto.ReferralCreateBo;
@@ -52,6 +53,13 @@ public class ReferralController {
         return R.ok(referralService.checkContract(contractNo));
     }
 
+    /** 本人收款账户（花名册工资卡），未维护返回 null */
+    @SaCheckPermission("ledger:referral:add")
+    @GetMapping("/my-card")
+    public R<MyPayeeCardVO> myCard() {
+        return R.ok(referralService.myPayeeCard(LoginHelper.getUserId()));
+    }
+
     @SaCheckPermission("ledger:referral:add")
     @PostMapping
     public R<Long> create(@Valid @RequestBody ReferralCreateBo bo) {
@@ -87,7 +95,7 @@ public class ReferralController {
         return R.ok();
     }
 
-    /** 店长上传转账记录（转给店长的推荐奖） */
+    /** 本人上传转账记录（收款对象为本人的推荐奖） */
     @SaCheckPermission("ledger:referral:receipt")
     @PostMapping("/{id}/receipt")
     public R<Void> uploadReceipt(@PathVariable Long id, @Valid @RequestBody ReferralReceiptBo bo) {

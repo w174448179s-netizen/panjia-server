@@ -504,6 +504,7 @@ public class ScoreServiceImpl implements ScoreService {
                 return PageResult.build(List.of(), 0L);
             }
             wrapper.in(PerformanceScore::getEmployeeId, employeeIds);
+            wrapper.eq(query.getEmployeeId() != null, PerformanceScore::getEmployeeId, query.getEmployeeId());
         }
 
         wrapper.orderByDesc(PerformanceScore::getScoreMonth)
@@ -549,7 +550,7 @@ public class ScoreServiceImpl implements ScoreService {
     // ==================== 每日明细查询（综合查询→积分查询→展开行） ====================
 
     @Override
-    public List<ScoreDetailVO> listMyDetails(Long userId, String scoreMonth) {
+    public List<ScoreDetailVO> listMyDetails(Long userId, String scoreMonth, Long deptId, Long employeeId) {
         LocalDate monthStart = parseMonthStart(scoreMonth);
         if (monthStart == null) {
             return List.of();
@@ -563,13 +564,24 @@ public class ScoreServiceImpl implements ScoreService {
 
         PanjiaDataScopeResult scope = dataScopeService.resolve();
         if (scope.isUnrestricted()) {
-            // 全部数据权限：全量
+            // 全部数据权限：支持按门店筛选
+            if (deptId != null) {
+                List<Long> deptIds = deptPort.findDeptAndChildIds(deptId);
+                List<Long> employeeIds = employeeMapper.selectList(
+                        new LambdaQueryWrapper<Employee>().in(Employee::getDeptId, deptIds))
+                    .stream().map(Employee::getEmployeeId).toList();
+                if (employeeIds.isEmpty()) {
+                    return List.of();
+                }
+                wrapper.in(ScoreDetail::getEmployeeId, employeeIds);
+            }
+            wrapper.eq(employeeId != null, ScoreDetail::getEmployeeId, employeeId);
         } else if (scope.isSelfOnly()) {
             // 仅本人数据权限
             wrapper.eq(ScoreDetail::getEmployeeId, myEmployeeId);
         } else {
             // 部门范围数据权限（本部门 / 本部门及以下 / 自定义多门店）
-            List<Long> deptIds = resolveScopeDeptIds(scope, null, "评分明细");
+            List<Long> deptIds = resolveScopeDeptIds(scope, deptId, "评分明细");
             if (deptIds.isEmpty()) {
                 return List.of();
             }
@@ -580,6 +592,7 @@ public class ScoreServiceImpl implements ScoreService {
                 return List.of();
             }
             wrapper.in(ScoreDetail::getEmployeeId, employeeIds);
+            wrapper.eq(employeeId != null, ScoreDetail::getEmployeeId, employeeId);
         }
 
         wrapper.orderByAsc(ScoreDetail::getEmployeeId)

@@ -91,9 +91,11 @@ public interface ScoreService extends PeopleScoreQueryPort, PeopleScoreSyncPort 
      *
      * @param userId    登录用户 ID
      * @param scoreMonth 积分月份（yyyy-MM）
+     * @param deptId    门店筛选（可选，仅数据权限范围内生效）
+     * @param employeeId 员工筛选（可选，仅数据权限范围内生效）
      * @return 每日明细列表
      */
-    List<ScoreDetailVO> listMyDetails(Long userId, String scoreMonth);
+    List<ScoreDetailVO> listMyDetails(Long userId, String scoreMonth, Long deptId, Long employeeId);
 
     /**
      * 管理端查询指定员工某月的积分每日明细（积分管理页「详情」）。

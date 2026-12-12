@@ -30,6 +30,14 @@ public class PerformanceSummaryBo {
     /** 员工 ID（可选：员工筛选） */
     private Long employeeId;
 
+    /**
+     * 汇总维度（可选）：EMPLOYEE-按员工（默认） / DEPT-按门店。
+     * <p>
+     * DEPT 仅在非「仅本人」数据权限且未筛选员工时生效：
+     * 未选门店时按事实归属门店各出一行；选定门店时该门店子树合并为每月一行。
+     */
+    private String summaryDimension;
+
     /** 业务类型（可选，精确匹配） */
     private String bizType;
 }

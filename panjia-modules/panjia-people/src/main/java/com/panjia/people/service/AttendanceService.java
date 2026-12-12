@@ -105,13 +105,14 @@ public interface AttendanceService extends PeopleAttendanceSyncPort {
     void syncAttendanceDetails(String period, List<AttendanceDetailSyncDTO> details);
 
     /**
-     * 查询当前登录用户在指定月份的考勤每日明细（强制仅本人）。
+     * 查询当前登录用户可见范围内的考勤每日明细（仅本人权限时强制本人）。
      *
      * @param userId     登录用户 ID
      * @param attendMonth 考勤月份（yyyy-MM）
+     * @param employeeId 目标员工（可选，需在数据权限范围内；为空时默认本人）
      * @return 每日明细列表
      */
-    List<AttendanceDetailVO> listMyDetails(Long userId, String attendMonth);
+    List<AttendanceDetailVO> listMyDetails(Long userId, String attendMonth, Long employeeId);
 
     /**
      * 查询指定员工某月的考勤每日明细（人事/总监，考勤管理「考勤汇总→详情」）。

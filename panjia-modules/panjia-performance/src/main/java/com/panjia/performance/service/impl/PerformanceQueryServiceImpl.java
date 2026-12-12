@@ -852,6 +852,21 @@ public class PerformanceQueryServiceImpl implements IPerformanceQueryService {
         }
 
         String bizType = StringUtils.trimToNull(query.getBizType());
+        // 门店维度：非「仅本人」权限、未筛选员工时，总监等可按门店汇总（不展示个人）
+        boolean deptDimension = !scope.isSelfOnly()
+            && filterEmployeeId == null
+            && "DEPT".equalsIgnoreCase(StringUtils.trimToNull(query.getSummaryDimension()));
+        if (deptDimension) {
+            Long singleDeptId = query.getDeptId();
+            long deptTotal = factMapper.countDeptSummary(
+                periodType, year, query.getQuarter(), effectiveDeptIds, bizType, singleDeptId);
+            List<PerformanceSummaryVo> deptRows = deptTotal == 0
+                ? List.of()
+                : factMapper.selectDeptSummaryPage(
+                    periodType, year, query.getQuarter(), effectiveDeptIds, bizType,
+                    singleDeptId, offset, pageSize);
+            return new PageResult<>(deptRows, deptTotal);
+        }
         long total = factMapper.countSummary(periodType, year, query.getQuarter(), effectiveDeptIds, filterEmployeeId, bizType);
         List<PerformanceSummaryVo> rows = total == 0
             ? List.of()

@@ -235,20 +235,41 @@ public class AttendanceServiceImpl implements AttendanceService, PeopleAttendanc
         attendanceMapper.deleteByIds(ids);
     }
 
-    // ==================== 本人查询（强制身份隔离） ====================
+    // ==================== 本人/权限范围查询 ====================
 
     @Override
     public PageResult<AttendanceVO> pageMy(Long loginUserId, AttendanceQuery query, PageQuery pageQuery) {
-        Long myEmployeeId = findEmployeeIdByUserId(loginUserId);
-        if (myEmployeeId == null) {
-            // 无员工档案的账号（如纯系统管理员）：空页
-            return PageResult.build(List.of(), 0L);
+        LambdaQueryWrapper<AttendanceRecord> wrapper = new LambdaQueryWrapper<>();
+        applyMonthRange(wrapper, query);
+
+        PanjiaDataScopeResult scope = dataScopeService.resolve();
+        if (scope.isSelfOnly()) {
+            // 仅本人：只读本人数据，忽略其它筛选条件
+            Long myEmployeeId = findEmployeeIdByUserId(loginUserId);
+            if (myEmployeeId == null) {
+                return PageResult.build(List.of(), 0L);
+            }
+            wrapper.eq(AttendanceRecord::getEmployeeId, myEmployeeId);
+        } else {
+            // 全量或部门范围：按数据权限过滤，支持门店/员工筛选
+            List<Long> deptIds = scope.isUnrestricted()
+                ? (query.getDeptId() == null ? null : deptPort.findDeptAndChildIds(query.getDeptId()))
+                : resolveScopeDeptIds(scope, query.getDeptId(), "考勤");
+            if (deptIds != null) {
+                if (deptIds.isEmpty()) {
+                    return PageResult.build(List.of(), 0L);
+                }
+                List<Long> employeeIds = employeeMapper.selectList(
+                        new LambdaQueryWrapper<Employee>().in(Employee::getDeptId, deptIds))
+                    .stream().map(Employee::getEmployeeId).toList();
+                if (employeeIds.isEmpty()) {
+                    return PageResult.build(List.of(), 0L);
+                }
+                wrapper.in(AttendanceRecord::getEmployeeId, employeeIds);
+            }
+            wrapper.eq(query.getEmployeeId() != null, AttendanceRecord::getEmployeeId, query.getEmployeeId());
         }
 
-        // 安全要点：只用月份区间条件，query 中的 employeeId/employeeName/employeeCode/deptId 一律不读
-        LambdaQueryWrapper<AttendanceRecord> wrapper = new LambdaQueryWrapper<AttendanceRecord>()
-            .eq(AttendanceRecord::getEmployeeId, myEmployeeId);
-        applyMonthRange(wrapper, query);
         wrapper.orderByDesc(AttendanceRecord::getAttendMonth)
             .orderByDesc(AttendanceRecord::getId);
 
@@ -273,12 +294,31 @@ public class AttendanceServiceImpl implements AttendanceService, PeopleAttendanc
     }
 
     @Override
-    public List<AttendanceDetailVO> listMyDetails(Long userId, String attendMonth) {
+    public List<AttendanceDetailVO> listMyDetails(Long userId, String attendMonth, Long employeeId) {
         Long myEmployeeId = findEmployeeIdByUserId(userId);
-        if (myEmployeeId == null) {
+        PanjiaDataScopeResult scope = dataScopeService.resolve();
+        if (scope.isSelfOnly()) {
+            if (myEmployeeId == null) {
+                return List.of();
+            }
+            return listDetails(myEmployeeId, attendMonth);
+        }
+        // 全量或部门范围：未指定员工时默认本人（避免越权展示全量明细）
+        Long targetEmployeeId = employeeId != null ? employeeId : myEmployeeId;
+        if (targetEmployeeId == null) {
             return List.of();
         }
-        return listDetails(myEmployeeId, attendMonth);
+        if (!scope.isUnrestricted()) {
+            List<Long> deptIds = resolveScopeDeptIds(scope, null, "考勤明细");
+            boolean inScope = !deptIds.isEmpty() && employeeMapper.selectCount(
+                new LambdaQueryWrapper<Employee>()
+                    .eq(Employee::getEmployeeId, targetEmployeeId)
+                    .in(Employee::getDeptId, deptIds)) > 0;
+            if (!inScope) {
+                return List.of();
+            }
+        }
+        return listDetails(targetEmployeeId, attendMonth);
     }
 
     @Override

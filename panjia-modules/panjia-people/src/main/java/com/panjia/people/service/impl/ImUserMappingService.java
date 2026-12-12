@@ -200,30 +200,29 @@ public class ImUserMappingService implements ImUserMappingSyncPort, ImUserAuthPo
         return null;
     }
 
-    // ==================== 离职当月员工映射查询 ====================
+    // ==================== 离职员工映射查询 ====================
 
     /**
-     * 查离职日期落在指定月份的员工的渠道账号映射。
+     * 查离职日期不早于指定月份月初的员工的渠道账号映射。
      * <p>
-     * 钉钉通讯录 /user/list 不返回离职员工，但离职当月的历史考勤报表 / 积分日志
-     * 仍可按其 userId 拉取；这里从员工主数据 + 映射表兜底返回，供同步模块把
-     * 离职员工补进拉取名单。
+     * 钉钉通讯录 /user/list 不返回离职员工，但其离职月及之前月份的历史考勤报表 /
+     * 积分日志仍可按其 userId 拉取；这里从员工主数据 + 映射表兜底返回，供同步模块
+     * 把离职员工补进拉取名单。只按月初下界过滤、不设月末上界，保证重跑离职月之前的
+     * 月份时也能补到（例如 12 月离职的员工，重跑 11 月仍会返回）。
      */
     @Override
-    public List<EmployeeChannelMappingDTO> listDimissionInMonth(String channel, String corpId, YearMonth month) {
+    public List<EmployeeChannelMappingDTO> listDimissionFromMonth(String channel, String corpId, YearMonth month) {
         if (month == null || StringUtils.isBlank(channel)) {
             return List.of();
         }
         String cid = corpId == null ? "" : corpId.trim();
         LocalDate from = month.atDay(1);
-        LocalDate to = month.atEndOfMonth();
 
-        // 1. 离职日期落在当月的员工工号（按 leaveDate 判断，不依赖 status，避免状态未及时更新漏人）
+        // 1. 离职日期不早于当月月初的员工工号（按 leaveDate 判断，不依赖 status，避免状态未及时更新漏人）
         List<Employee> dimissionEmployees = employeeMapper.selectList(
             new LambdaQueryWrapper<Employee>()
                 .isNotNull(Employee::getLeaveDate)
-                .ge(Employee::getLeaveDate, from)
-                .le(Employee::getLeaveDate, to));
+                .ge(Employee::getLeaveDate, from));
         if (dimissionEmployees.isEmpty()) {
             return List.of();
         }
@@ -269,7 +268,7 @@ public class ImUserMappingService implements ImUserMappingSyncPort, ImUserAuthPo
             dto.setExternalUserId(entry.getValue());
             result.add(dto);
         }
-        log.info("[IM映射] 查询离职当月员工映射：month={}, channel={}, 离职员工 {} 人, 命中映射 {} 人",
+        log.info("[IM映射] 查询离职员工映射：month={}, channel={}, 离职日期不早于月初 {} 人, 命中映射 {} 人",
             month, channel, codes.size(), result.size());
         return result;
     }

@@ -140,12 +140,12 @@ public class DingTalkAttendanceSyncServiceImpl implements DingTalkAttendanceSync
                 userIdToJobNumber.put(user.getUserId(), user.getJobNumber().trim());
             }
 
-            // 补充离职当月员工：钉钉 /user/list 不返回离职员工，但其离职当月的历史考勤
+            // 补充离职员工：钉钉 /user/list 不返回离职员工，但其离职月及之前月份的历史考勤
             // 仍可按 userId 拉取，从本地映射表兜底补进名单（不覆盖在职员工的实时映射）
             int dimissionSupplemented = 0;
             try {
                 List<EmployeeChannelMappingDTO> dimissionMappings =
-                    mappingQueryPort.listDimissionInMonth(CHANNEL_DINGTALK, configProvider.corpId(), month);
+                    mappingQueryPort.listDimissionFromMonth(CHANNEL_DINGTALK, configProvider.corpId(), month);
                 for (EmployeeChannelMappingDTO mapping : dimissionMappings) {
                     if (StringUtils.isBlank(mapping.getExternalUserId())
                         || StringUtils.isBlank(mapping.getEmployeeCode())) {
@@ -157,7 +157,7 @@ public class DingTalkAttendanceSyncServiceImpl implements DingTalkAttendanceSync
                     }
                 }
             } catch (Exception e) {
-                log.warn("[钉钉考勤同步] 离职当月员工映射补充失败（不影响在职员工同步）：{}", e.getMessage());
+                log.warn("[钉钉考勤同步] 离职员工映射补充失败（不影响在职员工同步）：{}", e.getMessage());
             }
 
             List<AttendanceSummarySyncDTO> summaries = new ArrayList<>();
@@ -214,7 +214,7 @@ public class DingTalkAttendanceSyncServiceImpl implements DingTalkAttendanceSync
 
             String message = String.format(
                 "钉钉人员 %d 人；月度汇总 %d 条；每日明细 %d 条；无工号跳过 %d 人；取数/同步失败 %d 人%s；"
-                    + "离职当月补充 %d 人；口径：钉钉智能考勤报表（事假=%s，病假=%s 记入诊所类）",
+                    + "离职员工补充 %d 人；口径：钉钉智能考勤报表（事假=%s，病假=%s 记入诊所类）",
                 users.size(), summaries.size(), details.size(), noJobNumber, failedUsers,
                 firstError == null ? "" : "（首个错误：" + firstError + "）",
                 dimissionSupplemented, leavePersonal, leaveSick);

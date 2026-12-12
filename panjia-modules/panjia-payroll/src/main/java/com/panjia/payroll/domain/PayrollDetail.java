@@ -80,6 +80,12 @@ public class PayrollDetail implements Serializable {
      * 按员工指派方案落库（未指派=默认方案）；未触发扣减也落地，供前端展示口径与推导链。
      */
     private String perfCalcProcess;
+    /**
+     * 社保扣款计算过程 JSON：{mode:RATIO/CUSTOM/LEVEL_FIXED/EXEMPT, level, base:门店社保基数,
+     * ratio:职级个人比例(仅RATIO), fee:个人扣款, employer:公司承担}。
+     * 历史批次为空，前端仅展示金额不臆造基数/比例。
+     */
+    private String socialCalcProcess;
 
     /** 员工核对时间（纯留痕标记，员工在工资查询页点"核对"写入；批次锁定后不可核对，null=未核对） */
     private LocalDateTime ackTime;

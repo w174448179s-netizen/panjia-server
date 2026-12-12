@@ -3161,6 +3161,107 @@ public interface PerformanceFactMapper extends BaseMapperPlus<PerformanceFact, P
             @Param("bizType") String bizType);
 
     /**
+     * 业绩汇总-门店维度分页：按期间 + 门店聚合新签业绩（PERF_EXPECT ACTIVE）。
+     * <p>
+     * singleDeptId 为空时按事实归属门店各出一行（全部门店）；
+     * 非空时（总监选定具体门店）该门店子树合并为该门店每月一行。
+     */
+    @Select("""
+        <script>
+        WITH labeled AS (
+            SELECT
+                CASE
+                    WHEN #{periodType} = 'MONTH' THEN f.period
+                    WHEN #{periodType} = 'QUARTER' THEN SUBSTRING(f.period, 1, 4) || '-Q' || CAST((CAST(SUBSTRING(f.period, 6, 2) AS INT) - 1) / 3 + 1 AS VARCHAR)
+                    ELSE SUBSTRING(f.period, 1, 4)
+                END AS period_label,
+                f.dept_id, f.biz_type, f.contract_no, f.order_no, f.performance_amount
+            FROM pj_perf_fact f
+            WHERE f.fact_status = 'ACTIVE'
+              AND f.fact_type = 'PERF_EXPECT'
+              AND f.period LIKE #{year}::text || '-%'
+              <if test="quarter != null">
+                AND (CAST(SUBSTRING(f.period, 6, 2) AS INT) - 1) / 3 + 1 = #{quarter}
+              </if>
+              <if test="deptIds != null and deptIds.size() > 0">
+                AND f.dept_id IN
+                <foreach collection="deptIds" item="scopeDeptId" open="(" separator="," close=")">#{scopeDeptId}</foreach>
+              </if>
+              <if test="deptIds != null and deptIds.size() == 0">AND 1 = 0</if>
+              <if test="bizType != null and bizType != ''">
+                AND f.biz_type = #{bizType}
+              </if>
+        )
+        SELECT l.period_label AS "period",
+               <choose>
+                   <when test="singleDeptId != null">CAST(#{singleDeptId} AS BIGINT) AS "deptId", d.dept_name AS "deptName",</when>
+                   <otherwise>l.dept_id AS "deptId", d.dept_name AS "deptName",</otherwise>
+               </choose>
+               COUNT(DISTINCT CASE WHEN l.biz_type IN ('一手房','房产金融','家装荐客','金融') THEN COALESCE(NULLIF(l.order_no,''), NULLIF(l.contract_no,'')) ELSE COALESCE(NULLIF(l.contract_no,''), NULLIF(l.order_no,'')) END) AS "contractCount",
+               COALESCE(SUM(l.performance_amount), 0) AS "totalAmount"
+        FROM labeled l
+        <choose>
+            <when test="singleDeptId != null">LEFT JOIN sys_dept d ON d.dept_id = CAST(#{singleDeptId} AS BIGINT)</when>
+            <otherwise>LEFT JOIN sys_dept d ON d.dept_id = l.dept_id</otherwise>
+        </choose>
+        GROUP BY l.period_label, d.dept_name
+        <if test="singleDeptId == null">, l.dept_id</if>
+        ORDER BY l.period_label DESC, "totalAmount" DESC
+        LIMIT #{pageSize} OFFSET #{offset}
+        </script>
+        """)
+    List<PerformanceSummaryVo> selectDeptSummaryPage(
+            @Param("periodType") String periodType,
+            @Param("year") String year,
+            @Param("quarter") Integer quarter,
+            @Param("deptIds") Collection<Long> deptIds,
+            @Param("bizType") String bizType,
+            @Param("singleDeptId") Long singleDeptId,
+            @Param("offset") long offset,
+            @Param("pageSize") int pageSize);
+
+    /**
+     * 业绩汇总-门店维度行数（分页 total），条件口径与 {@link #selectDeptSummaryPage} 一致。
+     */
+    @Select("""
+        <script>
+        SELECT COUNT(*) FROM (
+            SELECT 1
+            FROM pj_perf_fact f
+            WHERE f.fact_status = 'ACTIVE'
+              AND f.fact_type = 'PERF_EXPECT'
+              AND f.period LIKE #{year}::text || '-%'
+              <if test="quarter != null">
+                AND (CAST(SUBSTRING(f.period, 6, 2) AS INT) - 1) / 3 + 1 = #{quarter}
+              </if>
+              <if test="deptIds != null and deptIds.size() > 0">
+                AND f.dept_id IN
+                <foreach collection="deptIds" item="scopeDeptId" open="(" separator="," close=")">#{scopeDeptId}</foreach>
+              </if>
+              <if test="deptIds != null and deptIds.size() == 0">AND 1 = 0</if>
+              <if test="bizType != null and bizType != ''">
+                AND f.biz_type = #{bizType}
+              </if>
+            GROUP BY
+                CASE
+                    WHEN #{periodType} = 'MONTH' THEN f.period
+                    WHEN #{periodType} = 'QUARTER' THEN SUBSTRING(f.period, 1, 4) || '-Q' || CAST((CAST(SUBSTRING(f.period, 6, 2) AS INT) - 1) / 3 + 1 AS VARCHAR)
+                    ELSE SUBSTRING(f.period, 1, 4)
+                END
+                <if test="singleDeptId == null">, f.dept_id</if>
+        ) t
+        </script>
+        """)
+    long countDeptSummary(
+            @Param("periodType") String periodType,
+            @Param("year") String year,
+            @Param("quarter") Integer quarter,
+            @Param("deptIds") Collection<Long> deptIds,
+            @Param("bizType") String bizType,
+            @Param("singleDeptId") Long singleDeptId);
+
+
+    /**
      * 业绩汇总合计（与 {@link #selectSummaryPage} 同口径、同筛选条件，跨全部行合计）。
      */
     @Select("""

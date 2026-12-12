@@ -150,16 +150,18 @@ public class AttendanceController extends BaseController {
     }
 
     /**
-     * 本人考勤每日明细（综合查询→考勤查询→展开行）。
+     * 考勤每日明细（综合查询→考勤查询→展开行）。
      * <p>
-     * 强制仅返回登录用户对应员工的每日明细。
+     * 按数据权限返回：仅本人权限时强制本人；店长/总监等可按门店、员工查看权限范围内数据。
      *
      * @param attendMonth 考勤月份（yyyy-MM）
+     * @param employeeId  目标员工（可选，需在数据权限范围内；为空时默认本人）
      * @return 每日明细列表
      */
     @SaCheckPermission("people:attendance:my:query")
     @GetMapping("/my/details")
-    public R<List<AttendanceDetailVO>> myDetails(@RequestParam String attendMonth) {
-        return R.ok(attendanceService.listMyDetails(LoginHelper.getUserId(), attendMonth));
+    public R<List<AttendanceDetailVO>> myDetails(@RequestParam String attendMonth,
+                                                 @RequestParam(required = false) Long employeeId) {
+        return R.ok(attendanceService.listMyDetails(LoginHelper.getUserId(), attendMonth, employeeId));
     }
 }

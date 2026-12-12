@@ -15,6 +15,7 @@ import com.panjia.ledger.domain.LedgerPayAccount;
 import com.panjia.ledger.domain.ReferralApply;
 import com.panjia.ledger.dto.DeptRowDTO;
 import com.panjia.ledger.dto.MatchedBankRefVO;
+import com.panjia.ledger.dto.MyPayeeCardVO;
 import com.panjia.ledger.dto.ReimbursePayAccountVO;
 import com.panjia.ledger.dto.ReferralApplyVO;
 import com.panjia.ledger.dto.ReferralContractCheckVO;
@@ -25,6 +26,7 @@ import com.panjia.ledger.dto.ReferralReceiptBo;
 import com.panjia.ledger.dto.ReferralVoidBo;
 import com.panjia.ledger.mapper.BankCcbStatementMapper;
 import com.panjia.ledger.mapper.BankCorpStatementMapper;
+import com.panjia.ledger.mapper.EmployeeBankMapper;
 import com.panjia.ledger.mapper.LedgerEntryMapper;
 import com.panjia.ledger.mapper.ReferralApplyMapper;
 import lombok.RequiredArgsConstructor;
@@ -79,6 +81,7 @@ public class ReferralService {
     private static final String NODE_CASHIER = "rfa_cashier";
 
     private final ReferralApplyMapper applyMapper;
+    private final EmployeeBankMapper employeeBankMapper;
     private final LedgerEntryMapper ledgerEntryMapper;
     private final BankCorpStatementMapper bankCorpStatementMapper;
     private final BankCcbStatementMapper bankCcbStatementMapper;
@@ -181,6 +184,11 @@ public class ReferralService {
     }
 
     // ==================== 发起 / 撤回 ====================
+
+    /** 本人收款账户（花名册工资卡），未维护返回 null。 */
+    public MyPayeeCardVO myPayeeCard(Long userId) {
+        return employeeBankMapper.selectMyCard(userId);
+    }
 
     @Transactional(rollbackFor = Exception.class)
     public Long create(ReferralCreateBo bo, Long userId, Long deptId) {
@@ -438,7 +446,7 @@ public class ReferralService {
         }
     }
 
-    /** 转给店长的推荐奖：店长上传转账记录。 */
+    /** 收款对象为本人的推荐奖：本人上传转账记录。 */
     @Transactional(rollbackFor = Exception.class)
     public void uploadReceipt(Long id, ReferralReceiptBo bo, Long userId) {
         ReferralApply apply = requireApply(id);
@@ -446,13 +454,13 @@ public class ReferralService {
             throw new ServiceException("仅已转账的推荐奖可上传转账记录");
         }
         if (!ReferralApply.RECEIVER_STORE_MANAGER.equals(apply.getReceiverType())) {
-            throw new ServiceException("该推荐奖收款对象不是店长，无需上传转账记录");
+            throw new ServiceException("该推荐奖收款对象不是本人，无需上传转账记录");
         }
         apply.setReceiptOssIds(StringUtils.trimToNull(bo.getReceiptOssIds()));
         apply.setReceiptTime(LocalDateTime.now());
         apply.setUpdateTime(LocalDateTime.now());
         applyMapper.updateById(apply);
-        log.info("[推荐奖] 店长上传转账记录：applyNo={}, operatorId={}", apply.getApplyNo(), userId);
+        log.info("[推荐奖] 本人上传转账记录：applyNo={}, operatorId={}", apply.getApplyNo(), userId);
     }
 
     // ==================== 作废 ====================
